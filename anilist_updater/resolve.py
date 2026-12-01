@@ -382,6 +382,13 @@ def _nth_season(
         # A season split in two is numbered on from its first entry ("Stone Ocean Part 2" is S05E13 and on)
         if (not named or named in group) and (located := locate_episode(group, file.episode)):
             return _to_info(*located, file)
+        # or from the first season, as long as that lands in this one ("[HorribleSubs] Shingeki no Kyojin S3 - 38")
+        before = (
+            sum(m.get("episodes") or 0 for g in listed[: number - 1] for m in g) if len(listed) >= number else 0
+        )
+        landed = 0 < before < file.episode and locate_episode(group, file.episode - before)
+        if (not named or named in group) and landed:
+            return _to_info(*landed, file)
         if named and (not named.get("episodes") or file.episode <= named["episodes"]):
             return _to_info(named, file.episode, file)
     return None
@@ -506,6 +513,16 @@ def _shortened(file: FileInfo) -> list[str]:
         if len(re.findall(r"[^\W\d_]", tail)) >= MIN_TAIL_LETTERS:
             texts.append(tail)
     return [text for text in dict.fromkeys(texts) if text != file.query]
+
+
+def _tail_season(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
+    """Count the seasons of the show the title ends with ("Steel Ball Run: JoJo no Kimyou na Bouken - S06E05")."""
+    first = fold_title(file.title.split()[0])
+    for text in _shortened(file) if (file.season or 0) > 1 and not file.part else []:
+        info = _nth_season(client, replace(file, title=text), formats) if file.title.endswith(f" {text}") else None
+        if info and first in fold_title(info.anime_name or ""):  # the entry still names the words before
+            return replace(info, guessed_name=file.query)
+    return None
 
 
 def _respelled(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
@@ -714,6 +731,9 @@ def resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
     Returns:
         AnimeInfo: The entry and the file's episode relative to it.
     """
+    # A part past a later season is the story arc ("JoJo's Bizarre Adventure Part 7: Steel Ball Run S06E05")
+    if file.part and file.season and 1 < file.season < file.part:
+        file = replace(file, part=None)
     formats = _formats(file)
     if file.absolute and file.absolute != file.episode and (info := _by_absolute(client, file, formats)):
         return info
@@ -948,7 +968,7 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
             return info
         results = _variants(client, file, formats, _shortened(file))
     if not results:
-        if info := _absolute_from_base(client, file):
+        if info := _absolute_from_base(client, file) or _tail_season(client, file, formats):
             return info
         raise SkipUpdate(f"Couldn't find an anime from this title! ({file.query}). Is it in your list?")
 
@@ -972,7 +992,11 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
         # "One Punch Man (2025) - 05" is the season that began in 2025, not the first season of the show
         if _pinned_by_year(started, first, file):
             first = started
-    if info := _fit(results, first, file, graph) or _absolute_from_base(client, file):
+    if info := (
+        _fit(results, first, file, graph)
+        or _absolute_from_base(client, file)
+        or (later_season and _nth_season(client, file, formats, found=True))
+    ):
         log.info("Final guessed anime: %s", info.anime_name)
         return info
 
