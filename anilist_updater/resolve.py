@@ -304,25 +304,86 @@ def _to_info(media: Media, episode: int, file: FileInfo) -> AnimeInfo:
     )
 
 
-def _nth_season(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
+_SPELLED = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+_ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+
+
+def _names_season(media: Media, title: str, number: int) -> bool:
+    """Whether the entry is named as that season of the title ("Show 2nd Season", "Show II"), not "Show Part 2"."""
+    ordinals = "|".join([rf"{number}(?:st|nd|rd|th)", *_SPELLED[number - 1 : number]])
+    ends = "|".join([str(number), *_ROMAN[number - 1 : number]])
+    season = re.compile(
+        rf"\b(?:(?:{ordinals}) (?:Season|Stage)|Season {number})\b|\s(?:{ends})\s*$", re.IGNORECASE
+    )
+    wanted = fold_title(title)
+    return any(fold_title(season.sub("", name)) == wanted for name in _all_names(media) if season.search(name))
+
+
+def _names_part(media: Media, title: str, number: int) -> bool:
+    """Whether the entry is named as that part of the title ("JoJo's Bizarre Adventure Part 6"), a story arc."""
+    part = re.compile(rf"\bPart {number}\b", re.IGNORECASE)
+    return any(fold_title(name).startswith(fold_title(title)) and part.search(name) for name in _all_names(media))
+
+
+_MARKER = re.compile(r"season|part|cour|stage|the|\d+(?:st|nd|rd|th)?|[ivx]+")
+
+
+def _common(names: list[list[str]]) -> int:
+    """How many words the names start with in common."""
+    return next(
+        (i for i, words in enumerate(zip(*names, strict=False)) if len(set(words)) > 1),
+        min(map(len, names), default=0),
+    )
+
+
+def _listed_seasons(series: list[Media]) -> list[list[Media]]:
+    """The seasons as TV listings count them: an entry going on with the one before is the same season.
+
+    "Stardust Crusaders - Egypt-hen", "Stone Ocean Part 2" and "Steel Ball Run - 2nd & 3rd STAGE" share more of
+    their name with the entry before than the series does, or add a part ("2nd Season Part 2").
+    """
+    words = [re.findall(r"\w+", (media_title(m) or "").casefold()) for m in series]
+    # The series' name, from the entries that start like the first one (a sequel named otherwise has none of it)
+    shared = _common([w for w in words if w[:1] == words[0][:1]])
+    seasons: list[list[Media]] = []
+    for i, media in enumerate(series):
+        common = _common(words[i - 1 : i + 1]) if i else 0
+        rest = words[i][common:]
+        named_on = any(not _MARKER.fullmatch(w) for w in words[i][shared:common])
+        if i and rest and (named_on or rest[0] in {"part", "cour"}):
+            seasons[-1].append(media)
+        else:
+            seasons.append([media])
+    return seasons
+
+
+def _nth_season(
+    client: AniListClient, file: FileInfo, formats: list[str], *, found: bool = False
+) -> AnimeInfo | None:
     """Find "Title Season N" by counting sequels, for seasons AniList names differently ("Clannad: After Story")."""
     if file.part or (file.season or 0) <= 1:
         return None
     number = file.season
     for pool in client.search(file.title, file.year, formats):
-        # A title that is the exact name of a later season ("Show Arc" S03) needs no counting
+        # A title that is the exact name of a later season ("Show Arc" S03) needs no counting, but one the search
+        # found numbers its own seasons ("Bleach: Thousand-Year Blood War" S02)
         graph = _Graph(pool, _fetcher(client))
         named = next((m for m in pool if _score(m, file.title) == EXACT and _depth(m, graph) > 1), None)
         if named and file.episode <= (named.get("episodes") or file.episode):
-            return _to_info(named, file.episode, file)
+            return None if found else _to_info(named, file.episode, file)
         # Counted from the first season named like the title, whichever one the search ranks first
         seasons = main_series(pool, file.title, _fetcher(client)) or []
+        listed = _listed_seasons(seasons)
+        # Some count every entry ("Mushishi Zoku Shou 2" as S03)
+        group = listed[number - 1] if len(listed) >= number else seasons[number - 1 : number]
         # AniList splits some seasons in two, so one named "4th Season" is the fourth whatever its place
         ordinal = re.compile(rf"\b(?:{number}(?:st|nd|rd|th) Season|Season {number})\b", re.IGNORECASE)
         named = next((s for s in seasons if any(ordinal.search(name) for name in _all_names(s))), None)
-        season = named or (seasons[number - 1] if len(seasons) >= number else None)
-        if season and (not season.get("episodes") or file.episode <= season["episodes"]):
-            return _to_info(season, file.episode, file)
+        # A season split in two is numbered on from its first entry ("Stone Ocean Part 2" is S05E13 and on)
+        if (not named or named in group) and (located := locate_episode(group, file.episode)):
+            return _to_info(*located, file)
+        if named and (not named.get("episodes") or file.episode <= named["episodes"]):
+            return _to_info(named, file.episode, file)
     return None
 
 
@@ -872,7 +933,12 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
     # "Show Season 2" can match only the specials of the second season
     later_season = (file.season or 0) > 1 and not (file.part or file.media_format)
     no_season = later_season and not any(m["format"] in SEASON_FORMATS for m in results)
-    if (not results or no_season) and (info := _nth_season(client, file, formats)):
+    # AniList's search ignores "Season", so "JoJo Season 6" finds the story arc "JoJo Part 6": count the seasons
+    number = file.season or 0
+    parts = later_season and not any(_names_season(m, file.title, number) for m in results)
+    parts = parts and any(_names_part(m, file.title, number) for m in results)
+    counted = not results or no_season
+    if (counted or parts) and (info := _nth_season(client, file, formats, found=not counted)):
         log.info("Season %s found by counting sequels: %s", file.query, info.anime_name)
         return info
     results = results or _variants(client, file, formats, _alternatives(file))
