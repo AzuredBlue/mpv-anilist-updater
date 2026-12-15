@@ -88,6 +88,7 @@ _TRAILING = re.compile(
 _FORMAT_TAIL = re.compile(r"\s+(?:(?P<tv>TV)|(?:the\s+)?Movies?)$", re.IGNORECASE)
 _PREFIX = re.compile(r"^(?:REPACK|PROPER)\s+", re.IGNORECASE)
 _INDEXED = re.compile(r"^\d{1,2}\.\s+(?=\D)")
+_PACK_SUFFIX = re.compile(r"\s+Complete Series\s*\+\s*Specials?$", re.IGNORECASE)
 # "Ren'ai" separates syllables; AniList spells it "Renai" and finds nothing with the apostrophe
 _SYLLABLE_BREAK = re.compile(r"(?<=[nN])'(?=[aeiouyAEIOUY])")
 
@@ -107,7 +108,10 @@ _EXTRA_TOKEN = re.compile(
     re.IGNORECASE,
 )
 # Phrases an episode's own title can hold: "Making of a Legend", "Play All Night"
-_EXTRA_PHRASE = re.compile(r"\b(?:Play All|Making\s+of|Extra\s+\d{1,2})\b", re.IGNORECASE)
+_EXTRA_PHRASE = re.compile(r"\b(?:Play All|Making\s+of|Extra\s+\d{1,2}|CM Collection)\b", re.IGNORECASE)
+_EXTRA_TAIL = re.compile(
+    r"(?:\bEyecatch(?:es)?|\bPV|-\s*(?:OP|ED)(?:\s*-\s*\d+)?|\bOP & END)[\s\x00]*$", re.IGNORECASE
+)
 _EXTRA = re.compile(f"{_EXTRA_TOKEN.pattern}|{_EXTRA_PHRASE.pattern}", re.IGNORECASE)
 # Bracketed extras of a BD release: "[Menu01]", "[CM02]", "[PV]"
 _EXTRA_GROUP = re.compile(
@@ -157,7 +161,7 @@ _SEASON_NUMBER = re.compile(
 # "E05", "EP05v2", "Episode 5"
 # Also "Episode 121-125", "Ep. 1-5", "Episodio 009" and "Episode - 07"
 _EPISODE_WORD = re.compile(
-    r"\b(?:(?:E|EP)\.?\s*|(?:Episode|Episodio|Episódio|Épisode|Folge|Cap[ií]tulo)\.?\s*(?:-\s+)?)(?P<ep>\d{1,4})"
+    r"\b(?:(?:E|EP)\.?\s*|(?:Episode|Episodio|Episódio|Épisode|Folge|Cap[ií]tulo)\.?\s*(?:-\s*)?)(?P<ep>\d{1,4})"
     r"(?:v(?P<ver>\d+))?"
     r"(?:[-~](?:E(?:P|pisode)?\.?\s*)?(?P<last>\d{1,4}))?(?!\w)",
     re.IGNORECASE,
@@ -215,13 +219,14 @@ _AFTER_GAP = re.compile(
 _TAIL_WORDS = r"(?:END|RAW|FINAL|VOSTFR|VF|FHD|HD|FANSUB|SUBBED|PS VITA)"
 _PADDED_EPISODE = re.compile(
     rf"(?:(?<=\s)|(?<=[A-Za-z]\.))(?P<ep>0\d{{1,3}}|[1-9]\d{{0,3}})[a-c]?(?:\s?v\d+)?(?:[-~](?P<last>\d{{1,4}}))?"
-    rf"(?P<more>(?:\s*&\s*\d{{1,4}}(?:[-~]\d{{1,4}})?)*)(?:\s+{_TAIL_WORDS})*\s*(?={_GAP}|$)",
+    rf"(?P<more>(?:\s*&\s*\d{{1,4}}(?:[-~]\d{{1,4}})?)*)(?:\s+{_TAIL_WORDS}|-END)*\s*(?={_GAP}|$)",
     re.IGNORECASE,
 )
 # "Detective Conan Movie 26" is part of the title
 _NUMBERED_WORD = re.compile(r"\b(?:Movies?|Film|Part|Pt|Vol|Volume|No|Cour)\.?\s*$|&\s*$", re.IGNORECASE)
 _LEADING_EPISODE = re.compile(
-    r"\s*(?P<ep>0\d{1,3}|[1-9]\d{1,2})(?:v\d+)?(?:\s+-\s+|\.\s+|(?<=\b0\d)\s+)(?=\S)", re.IGNORECASE
+    r"\s*(?P<ep>0\d{1,3}|[1-9]\d{1,2}|[1-9](?=\s+-\s+))(?:v\d+)?(?:\s+-\s+|\.\s+|(?<=\b0\d)\s+)(?=\S)",
+    re.IGNORECASE,
 )
 # "Monster 34 - At the End of Darkness", "The Animatrix 08 A Detective Story"
 _TITLE_NUMBER_DASH = re.compile(r"(?<=\S\s)(?P<ep>0\d{1,2}|[1-9]\d{1,3})(?:v\d+)?\s+-\s+(?=[^\W\d])")
@@ -236,13 +241,14 @@ _LONE_NUMBER = re.compile(r"(?P<ep>\d{1,4})(?:v\d+)?", re.IGNORECASE)
 _SEASON_WORDS = r"(?:(?:Season|Temporada|Saison|Staffel)\s*|S)"
 _SEASON = re.compile(
     rf"(?<![0-9](?:st|nd|rd|th)\s)\b{_SEASON_WORDS}(?P<n>\d{{1,2}})(?:(?:\s*-\s*S|(?<=\d)S)(?P<last>\d{{1,2}}))?"
-    r"(?:P(?P<p>\d{1,2}))?\b",
+    r"(?:P(?P<p>\d{1,2}))?\b(?!\.\d)",
     re.IGNORECASE,
 )
-_SEASON_ORDINAL = re.compile(r"\b(?P<n>\d{1,2})(?:st|nd|rd|th)\s+Season\b", re.IGNORECASE)
+_SEASON_ORDINAL = re.compile(r"\b(?P<n>\d{1,2})(?:st|nd|rd|th)\s+Season\b(?!:\s*\w)", re.IGNORECASE)
 _SEASON_CJK = re.compile(r"第\s*(?P<n>[一二三四五六七八九十\d]+)\s*[季期]|(?P<k>\d+)\s*[期기]")
 _SEASON_ROMAN = re.compile(
-    r"(?<!\bLupin)(?<!\bPart)(?<!\bPt)(?<!\bPart\.)(?<!\bPt\.)(?:\s+|-)(?P<roman>II|III|IV)\s*$", re.ASCII
+    r"(?<!\bLupin)(?<!\bAct)(?<!\bPart)(?<!\bPt)(?<!\bPart\.)(?<!\bPt\.)(?:\s+|-)(?P<roman>II|III|IV)\s*$",
+    re.ASCII,
 )
 _PART = re.compile(r"\b(?:Part|Pt)\.?\s*(?P<n>\d{1,2}|[IVX]{1,4})\b", re.IGNORECASE)
 # A disc's number, never part of the title
@@ -539,7 +545,7 @@ def _cjk_season(match: re.Match[str]) -> int | None:
 def _clean_title(text: str) -> str:
     """Flatten punctuation the way the search expects and keep Latin words over CJK ones.
 
-    CJK words go only when the Latin ones form a single run ("Title 标题"); "Re ゼロから始める異世界生活 2nd season" is
+    Keep a single Latin title ("Title 标题") or a repeated one. "Re ゼロから始める異世界生活 2nd season" is
     one native title, and without its Japanese words it finds another show.
     """
     title = " ".join(_NOISE.sub(" ", _PREFIX.sub("", _SYLLABLE_BREAK.sub("", text.strip()))).split()).strip(" ,")
@@ -549,6 +555,13 @@ def _clean_title(text: str) -> str:
     if _CJK.search(title) and not _HANGUL.search(title):
         words = title.split()
         latin = [i for i, word in enumerate(words) if not _CJK.search(word)]
+        # "BanG Dream 梦想妄想世界 BanG Dream YUME∞MITA": the second spelling repeats the prefix.
+        if latin and latin[0] == 0 and latin[-1] == len(words) - 1:
+            first = next(i for i, word in enumerate(words) if _CJK.search(word))
+            second = next(i for i in latin if i > first)
+            suffix = " ".join(words[second:])
+            if first >= 2 and words[:first] == words[second : second + first] and not _CJK.search(suffix):
+                return _TRAILING.sub("", suffix)
         # "Re" alone is not a title: the Japanese words make it one
         if (
             latin
@@ -597,6 +610,7 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
     region = text[: marker.start] if marker else text
     segment.extra = bool(
         _EXTRA_TOKEN.search(text)
+        or _EXTRA_TAIL.search(text)
         or _EXTRA_PHRASE.search(region)
         or any(
             _EXTRA.search(group) or _EXTRA_GROUP.fullmatch(group.strip()) or _EXTRA_GROUP_WORD.search(group)
@@ -713,6 +727,10 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
     )
     segment.marks = m[1] if (m := _TITLE_MARKS.search(words)) else ""
     segment.title = _clean_title(words)
+    if segment.title.startswith("MS ") and "gundam" in segment.title.casefold().split():
+        segment.title = "Mobile Suit " + segment.title[3:]
+    if folder:
+        segment.title = _PACK_SUFFIX.sub("", segment.title)
     if tail := _FORMAT_TAIL.search(segment.title):
         segment.title = _TRAILING.sub("", segment.title[: tail.start()])
         segment.media_format = segment.media_format or ("TV" if tail["tv"] else "MOVIE")
@@ -866,7 +884,8 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
     # "01. Season 1 + Special", "02. OVA": the index orders the folders and is no title
     text = _prepare(_INDEXED.sub("", name) if folder else name)
     if folder:
-        text = re.sub(r"^\s*(Season)\s+-\s+(?=\d)", r"\1 ", text, flags=re.IGNORECASE)  # "Season - 02/"
+        # "Season - 02/" and "11.Season.05/" both name a season, not the show.
+        text = re.sub(r"^\s*(?:\d{1,2}\.)?(Season)(?:\s+-\s+|\.)(?=\d)", r"\1 ", text, flags=re.IGNORECASE)
     if folder and _MOVIE_FOLDER.fullmatch(text.strip()):
         return Release(media_format="MOVIE")
     decimal = bool(_DECIMAL_EPISODE.search(text))
@@ -933,7 +952,7 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
     skip = None
     if folder:
         skip = "an extra, not an episode" if _EXTRA_FOLDER.fullmatch(text.strip()) else None
-    elif decimal and not media_format:
+    elif not media_format and (decimal or (episode is None and re.search(r"\[\d{2,3}\.5(?:v\d+)?\]", text))):
         skip = "a special between episodes"
     elif any(segment.extra for segment in used) or re.fullmatch(r"\s*sample\s*(?:[(\[].*)?", text, re.IGNORECASE):
         skip = "an extra, not an episode"  # "Sample (+Intro).mkv" is a clip of the release

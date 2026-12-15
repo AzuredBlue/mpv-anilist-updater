@@ -48,7 +48,10 @@ class _Details:
 
 def _split_path(path: str) -> list[str]:
     """Split on separators, but not inside brackets ("[720p/MKV]") or spaced out ("Title / Other title")."""
+    if "/" not in path and "\\" not in path:
+        return [path]
     parts, depth, start = [], 0, 0
+    original = path
     path = path.replace("\\", "/")
     for i, char in enumerate(path):
         if char in "[({":
@@ -56,6 +59,9 @@ def _split_path(path: str) -> list[str]:
         elif char in "])}":
             depth = max(depth - 1, 0)
         elif char == "/" and not depth and not (path[i - 1 : i].isspace() and path[i + 1 : i + 2].isspace()):
+            # A fraction in a stream title ("Ranma 1/2 - 03"), not a numeric directory.
+            if original.startswith(" 1/2 ", i - 2) and not re.search(r"\bSeason 1$", path[start:i], re.IGNORECASE):
+                continue
             parts.append(path[start:i])
             start = i + 1
     return [*parts, path[start:]]

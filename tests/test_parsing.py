@@ -51,6 +51,45 @@ def test_filename_without_a_title_is_untitled():
     assert not parse_path("Anime/Sample Show S2/[Foobar] Sample Show - 13 (1080p).mkv").untitled
 
 
+def test_indexed_season_folder_in_a_series_pack():
+    folder = r"Battle.Through.The.Heavens.Complete.Series+Specials.S01E001-S05E126\11.Season.05"
+    info = parse_path(folder + r"\S05E012.[FSP][MxT].mkv")
+    assert (info.query, info.episode, info.folder_season) == ("Battle Through The Heavens Season 5", 12, False)
+    inherited = parse_path(folder + r"\E12.mkv")
+    assert inherited.query == info.query
+    assert inherited.folder_season
+    assert parse_path(folder + r"\Other Show S02E03.mkv").query == "Other Show Season 2"
+
+
+@pytest.mark.parametrize(
+    ("name", "query", "episode"),
+    [
+        ("[Group] Ace of Diamond Act II S2 - 19.mkv", "Ace of Diamond Act II Season 2", 19),
+        ("MS ZETA Gundam - Ep. 07.mkv", "Mobile Suit ZETA Gundam", 7),
+        ("MS Gundam ZZ - Ep. 11.mkv", "Mobile Suit Gundam ZZ", 11),
+        ("BanG Dream!梦想妄想世界 BanG Dream!YUME∞MITA - 03.mp4", "BanG Dream YUME∞MITA", 3),
+        ("Afro Samurai 05-END (BDRip).mkv", "Afro Samurai", 5),
+        ("Show_Episode-178_FSP.mkv", "Show", 178),
+        ("Show/Season 1/2 - Welcome.mkv", "Show", 2),
+        ("Show 2nd Season: Another Arc - 03.mkv", "Show 2nd Season Another Arc", 3),
+        ("Show Season 2.5 - 03.mkv", "Show Season 2 5", 3),
+        ("Show - 01 (OP & ED added).mkv", "Show", 1),
+        ("Show - 07 [5.1].mkv", "Show", 7),
+    ],
+)
+def test_release_titles_and_episode_markers(name, query, episode):
+    info = parse_path(name)
+    assert (info.query, info.episode) == (query, episode)
+
+
+@pytest.mark.parametrize(
+    "clip", ["[05.5]", "Ep 2 PV", "CM Collection", "126 - Eyecatch", "S2 - ED - 1", "S3 - OP"]
+)
+def test_bonus_clips_do_not_count_as_episodes(clip):
+    with pytest.raises(ParseError):
+        parse_path(f"Show/Show - {clip} [1080p].mkv")
+
+
 def test_filename_without_an_episode_is_unnumbered():
     assert parse_path("[Foobar] Sample Show the Movie [BD 1080p].mkv").unnumbered
     assert not parse_path("[Foobar] Sample Show - 01 [BD 1080p].mkv").unnumbered
