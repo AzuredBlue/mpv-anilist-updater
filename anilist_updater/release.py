@@ -401,6 +401,8 @@ def _prepare(name: str) -> str:
 
 def _unscene(text: str) -> str:
     """Dots separate words in scene names ("Clannad.2007.S01E01"), but not in "Dr. Stone"."""
+    if text.count(".") < 2:
+        return text
     return re.sub(r"\S+", lambda m: m.group().replace(".", " ") if m.group().count(".") >= 2 else m.group(), text)
 
 
@@ -869,6 +871,11 @@ def _strip_season(title: str) -> tuple[str, int | None, int | None]:
     if match := _PART.search(title):
         part, title = _number(match["n"]), title[: match.start()] + title[match.end() :]
     return " ".join(title.split()), season, part
+
+
+def is_extra_folder(name: str) -> bool:
+    """Check an ancestor for bonus material without parsing its title or episode."""
+    return bool(_EXTRA_FOLDER.fullmatch(_prepare(_INDEXED.sub("", name)).strip()))
 
 
 def parse_release(name: str, *, folder: bool = False) -> Release:

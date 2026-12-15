@@ -3,10 +3,11 @@
 import logging
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from .errors import ParseError
 from .models import FileInfo
-from .release import VIDEO_EXTENSIONS, Release, fold_title, parse_release
+from .release import VIDEO_EXTENSIONS, Release, fold_title, is_extra_folder, parse_release
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,11 @@ def _split_path(path: str) -> list[str]:
     return [*parts, path[start:]]
 
 
+@lru_cache(maxsize=128)
+def _parse_folder(name: str) -> Release:
+    return parse_release(name, folder=True)
+
+
 def _title_from_folders(parts: list[str], details: _Details) -> str:
     """Look for the title in the parent folder, then the grandparent, then above ("Show/S04/OVA/")."""
     number = ""  # "Show/1/" is the season's number, unless it is all there is or the file says another ("86/")
@@ -81,7 +87,7 @@ def _title_from_folders(parts: list[str], details: _Details) -> str:
         if re.fullmatch(r"\d|0\d", folder.strip()) and details.season in {None, int(folder)}:
             number = number or folder.strip()
             continue
-        release = parse_release(folder, folder=True)
+        release = _parse_folder(folder)
         log.info("Folder guess: %s -> %s", folder, release)
 
         if _GENERIC_FOLDER.fullmatch(folder.strip()):
@@ -98,19 +104,17 @@ def _title_from_folders(parts: list[str], details: _Details) -> str:
     return number
 
 
-def _skip_reason(
-    release: Release, parent: Release | None, grandparent: Release | None = None, folder: str = ""
-) -> str | None:
+def _skip_reason(release: Release, parent: Release | None, parts: list[str]) -> str | None:
     """Why the file isn't an episode, from its name or from a parent folder like "Extras" or "Season 00"."""
     if release.skip or parent is None:
         return release.skip
     if parent.skip:
         return parent.skip
     # "SPs/[Group] Show [Mini Anime 01]": beside the numbered specials, a file with no number or format is a bonus
-    if _SPS_FOLDER.fullmatch(folder.strip()) and release.episode is None and not release.media_format:
+    if _SPS_FOLDER.fullmatch(parts[-2].strip()) and release.episode is None and not release.media_format:
         return "an extra, not an episode"
-    if grandparent and grandparent.skip and "extra" in grandparent.skip:  # "Extras/Eyecatches/"
-        return grandparent.skip
+    if len(parts) > 2 and is_extra_folder(parts[-3]):  # "Extras/Eyecatches/"
+        return "an extra, not an episode"
     if parent.season == 0 and not parent.title and not (release.media_format or parent.media_format):
         return "a season 0 special"
     return None
@@ -201,15 +205,17 @@ def parse_path(path: str, *, skip: bool = True) -> FileInfo:
     name = parts[-1]
     release = parse_release(name)
     log.info("File name guess: %s -> %s", name, release)
-    parent = parse_release(parts[-2], folder=True) if len(parts) > 1 else None
+    parent = _parse_folder(parts[-2]) if len(parts) > 1 else None
     release = _named_special(release, parent) or release
-    grandparent = parse_release(parts[-3], folder=True) if len(parts) > 2 else None
-    if skip and (reason := _skip_reason(release, parent, grandparent, parts[-2] if parent else "")):
+    if skip and (reason := _skip_reason(release, parent, parts)):
         raise ParseError(f"'{name}' is {reason}. Not updating.")
 
+    grandparent = None
     details = _Details(release.season, release.part, release.year, release.media_format)
     if parent and not parent.title:  # "OVA/", "Specials/"
         details.media_format = details.media_format or parent.media_format
+        if release.title and len(parts) > 2:
+            grandparent = _parse_folder(parts[-3])
     if folder := _season_folder(parent, grandparent, release):
         details.fill_from(folder)
     # An episode or season first ("E12 - Welcome") means the filename has no title of its own
