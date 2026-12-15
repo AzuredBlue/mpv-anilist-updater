@@ -901,6 +901,44 @@ def test_resolve_season_resolves_when_entry_title_has_roman_numeral():
     assert resolve(client, FileInfo("Show", 3, season=2)).anime_id == 2
 
 
+def test_remake_year_can_precede_the_named_seasons_air_date():
+    class RemakeClient(FakeClient):
+        def search(self, title, year, formats):
+            if year or title != "Show Season 3":
+                return [], []
+            return [], [
+                media(1, 24, title="Show"),
+                media(2, 24, title="Show Season 3", start=1989),
+                media(3, 12, title="Show Season 3", start=2026),
+            ]
+
+    assert resolve(RemakeClient(), parse_path("Show (2024) 3rd Season - 11.mkv")).anime_id == 3
+
+
+def test_shared_season_alias_only_one_arc_has_the_episode():
+    short = media(1, 6, title="Bridge Arc")
+    long = media(2, 12, title="Next Arc")
+    short["synonyms"] = long["synonyms"] = ["Show Season 3"]
+    client = FakeClient(everything=[short, long])
+    assert resolve(client, FileInfo("Show", 12, season=3)).anime_id == 2
+    assert resolve(client, FileInfo("Show", 4, season=3)).anime_id == 1
+
+
+@pytest.mark.parametrize(("season", "alias"), [(2, "Show 2nd Season"), (3, "Show S3"), (4, "Show 4th Season")])
+def test_explicit_season_alias_without_prequel_links(season, alias):
+    class AliasClient(FakeClient):
+        def search(self, title, year, formats):
+            if title == "Show":
+                first = media(1, 12, title="Show")
+                first["synonyms"] = [f"Show S{season}"]
+                return [], [first]
+            entry = media(2, 12, title="Other Name")
+            entry["synonyms"] = [alias]
+            return ([], [entry]) if title == alias else ([], [])
+
+    assert resolve(AliasClient(), FileInfo("Show", 3, season=season)).anime_id == 2
+
+
 class FolderSeasonClient(FakeClient):
     """Show has 12 + 13 episodes; the season title finds only the second."""
 

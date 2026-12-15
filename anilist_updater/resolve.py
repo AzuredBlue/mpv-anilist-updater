@@ -313,7 +313,7 @@ def _names_season(media: Media, title: str, number: int) -> bool:
     ordinals = "|".join([rf"{number}(?:st|nd|rd|th)", *_SPELLED[number - 1 : number]])
     ends = "|".join([str(number), *_ROMAN[number - 1 : number]])
     season = re.compile(
-        rf"\b(?:(?:{ordinals}) (?:Season|Stage)|Season {number})\b|\s(?:{ends})\s*$", re.IGNORECASE
+        rf"\b(?:(?:{ordinals}) (?:Season|Stage)|Season {number}|S{number})\b|\s(?:{ends})\s*$", re.IGNORECASE
     )
     wanted = fold_title(title)
     return any(fold_title(season.sub("", name)) == wanted for name in _all_names(media) if season.search(name))
@@ -478,9 +478,12 @@ def _alternatives(file: FileInfo) -> list[str]:
         texts += [f"{title} Season {season}" if season > 1 else title]
         texts += [f"{title} Part {part}"] if part > 1 else []
     texts.append(title)
-    if roman := {2: "II", 3: "III", 4: "IV"}.get(season):
+    if variant := {2: ("II", "nd"), 3: ("III", "rd"), 4: ("IV", "th")}.get(season):
+        roman, suffix = variant
         texts.append(f"{title} {roman}")
-        texts.append(f"{title} {season}nd Season" if season == 2 else f"{title} {season}rd Season")
+        texts.append(f"{title} {season}{suffix} Season")
+    if season > 1 and not part:
+        texts.append(f"{title} S{season}")
     texts.append(_HONORIFIC.sub(r"\1 \2", title))  # AniList spells "Isekai Ojisan" as "Isekai Oji-san"
     texts.append(_TIMES.sub(TIMES_SIGN, title))  # and "Durarara X2 Ketsu" with a times sign
     if file.alt_title and len(file.alt_title.split()) > 1:
@@ -630,7 +633,8 @@ def _variants(client: AniListClient, file: FileInfo, formats: list[str], texts: 
         # A search without the season finds some season of the show, so count the seasons that lead there
         if pool and (file.season or 0) > 1 and not file.part and text != file.folder_title:
             graph = _Graph([*user_list, *everything], _fetcher(client))
-            if _depth(pool[0], graph) != file.season:
+            explicit = text != file.title and _names_season(pool[0], file.title, file.season)
+            if not explicit and _depth(pool[0], graph) != file.season:
                 continue
         if pool:
             log.info("Found by searching %r instead of %r", text, file.query)
@@ -700,11 +704,22 @@ def _pinned_by_year(season: Media, first: Media, file: FileInfo) -> bool:
     )
 
 
-def _remake(results: list[Media], first: Media, episode: int) -> Media | None:
+def _longer_match(results: list[Media], first: Media, file: FileInfo) -> Media | None:
     """An entry with the same name and format that is long enough ("Show (2006)" has 14 episodes, "Show (2009)" 28).
 
     Or the series named like a one-off the search ranks first ("Show", a special, before "Show (TV)").
     """
+    # Two arcs can share an exact season alias ("Link Click Season 3"), but only one has episode 12.
+    if (file.season or 0) > 1 and not (file.part or file.media_format) and _score(first, file.query) == 2:
+        matches = [
+            m
+            for m in results
+            if m["format"] == first["format"]
+            and (m.get("episodes") or 0) >= file.episode
+            and _score(m, file.query) >= 2
+        ]
+        if len(matches) == 1:
+            return matches[0]
     series = SEASON_FORMATS if first["format"] not in SEASON_FORMATS else ()
     return next(
         (
@@ -713,7 +728,7 @@ def _remake(results: list[Media], first: Media, episode: int) -> Media | None:
             if m is not first
             and (m["format"] == first["format"] or m["format"] in series)
             and _stems(m) & _stems(first)
-            and (m.get("episodes") or 0) >= episode
+            and (m.get("episodes") or 0) >= file.episode
         ),
         None,
     )
@@ -852,8 +867,8 @@ def _fit(results: list[Media], first: Media, file: FileInfo, graph: _Graph) -> A
         return _to_info(first, file.part, file)
     if not (first.get("episodes") and file.episode > first["episodes"]):
         return _to_info(first, file.episode, file)
-    if remake := _remake(results, first, file.episode):
-        return _to_info(remake, file.episode, file)
+    if longer := _longer_match(results, first, file):
+        return _to_info(longer, file.episode, file)
     relative = _after_earlier_parts(first, file, graph) if file.part else None
     return _to_info(first, relative, file) if relative and relative <= first["episodes"] else None
 
@@ -961,6 +976,16 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
     if (counted or parts) and (info := _nth_season(client, file, formats, found=not counted)):
         log.info("Season %s found by counting sequels: %s", file.query, info.anime_name)
         return info
+    # "Ranma 1/2 (2024) 3rd Season": the year identifies the remake, not the season's air date.
+    if not results and later_season and file.year:
+        undated = _choose(*client.search(file.query, None, formats), file.query, series=True)
+        results = [
+            m
+            for m in undated
+            if m["format"] in SEASON_FORMATS
+            and (_start_year(m) or file.year) >= file.year
+            and _names_season(m, file.title, number)
+        ]
     results = results or _variants(client, file, formats, _alternatives(file))
     if not results:
         # A title spelled almost like the file's goes before one that only shares its first or last words
