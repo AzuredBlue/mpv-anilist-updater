@@ -91,6 +91,24 @@ local function decode(success, result)
     return { ok = false, kind = "error", message = reason }
 end
 
+-- Updates and corrections under way. mpv kills them when it quits, so they are started again, detached; one that
+-- had already reached AniList does nothing new the second time.
+local writing = {}
+
+mp.register_event("shutdown", function()
+    for args in pairs(writing) do
+        -- Captured only to keep the response off the terminal
+        mp.command_native_async({
+            name = "subprocess",
+            args = args,
+            capture_stdout = true,
+            capture_stderr = true,
+            playback_only = false,
+            detach = true,
+        }, function() end)
+    end
+end)
+
 -- Run an action in the Python backend. `callback` receives the response:
 -- { ok, kind = "success" | "skip" | "error" | "cancelled", message, info }
 function M.call(action, fields, callback)
@@ -109,6 +127,7 @@ function M.call(action, fields, callback)
         end
         args[#args + 1] = entry_point
         args[#args + 1] = payload
+        writing[args] = (action == "update" or action == "correct") or nil
 
         mp.command_native_async({
             name = "subprocess",
@@ -118,6 +137,7 @@ function M.call(action, fields, callback)
             -- Detection is moot once the file changes, but a write must finish.
             playback_only = action == "info",
         }, function(success, result)
+            writing[args] = nil
             -- 9009: the Windows Store alias of python starts, but only prints that Python isn't installed
             local missing = success
                 and result
