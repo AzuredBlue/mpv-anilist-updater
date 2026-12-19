@@ -299,3 +299,32 @@ def test_a_queue_that_cannot_be_read_is_not_overwritten(tmp_path, monkeypatch):
             queue.add(PATH, replace(INFO, episode=2))
         queue.remove(PATH, INFO)
     assert queue.items() == [(PATH, INFO)]
+
+
+@pytest.mark.parametrize("bad", [None, "x", []])
+@pytest.mark.parametrize("field", ["ttl", "offset", "total_episodes", "anime_id"])
+def test_an_entry_with_a_wrong_value_does_not_break_the_others(tmp_path, field, bad):
+    cache = make(tmp_path)
+    cache.put(PATH, INFO)
+    cache.put("/b/Other - 01.mkv", replace(INFO, guessed_name="Other"))
+    cache.save()
+    file = tmp_path / "cache.json"
+    saved = json.loads(file.read_text(encoding="utf-8"))
+    saved[_key(PATH, "Show")][field] = bad
+    file.write_text(json.dumps(saved), encoding="utf-8")
+
+    if entry := make(tmp_path).get(PATH, "Show"):
+        entry.info_for(13)
+    assert make(tmp_path).get("/b/Other - 01.mkv", "Other").info_for(13).episode == 1
+
+
+def test_numbers_typed_as_text_are_read(tmp_path):
+    cache = make(tmp_path)
+    cache.put(PATH, INFO, corrected=True)
+    cache.save()
+    file = tmp_path / "cache.json"
+    saved = json.loads(file.read_text(encoding="utf-8"))
+    saved[_key(PATH, "Show")] |= {"anime_id": "8", "offset": "11"}
+    file.write_text(json.dumps(saved), encoding="utf-8")
+    info = make(tmp_path).get(PATH, "Show").info_for(13)
+    assert (info.anime_id, info.episode) == (8, 2)

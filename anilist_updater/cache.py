@@ -136,16 +136,17 @@ class Entry:
         if offset is None:
             absolute, _, relative = raw["relative_progress"].partition("->")
             offset = int(absolute) - int(relative)
+        total = raw.get("total_episodes")
         return cls(
             guessed_name=raw["guessed_name"],
-            anime_id=raw["anime_id"],
+            anime_id=int(raw["anime_id"]),
             anime_name=raw.get("anime_name"),
             current_progress=raw.get("current_progress"),
-            total_episodes=raw.get("total_episodes"),
+            total_episodes=None if total is None else int(total),
             current_status=Status(raw["current_status"]) if raw.get("current_status") else None,
-            offset=offset,
+            offset=int(offset),
             corrected=bool(raw.get("corrected")),
-            ttl=raw["ttl"],
+            ttl=float(raw["ttl"]),
             mal_id=raw.get("mal_id"),
         )
 
