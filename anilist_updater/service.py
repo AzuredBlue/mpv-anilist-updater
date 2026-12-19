@@ -150,7 +150,7 @@ class Service:
             AniListError: If the anime has to be looked up and AniList can't answer.
         """
         file = parse_path(path)
-        entry = self.cache.get(path, file.query)
+        entry = self.cache.get(path, file.query, file.episode)
         cached = entry.info_for(file.episode) if entry else None
         if cached:
             log.info('Using cached data for "%s": %s', file.query, cached.anime_id)

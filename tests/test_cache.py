@@ -104,11 +104,40 @@ def test_corrected_entries_last_longer_and_stay_corrected(tmp_path):
     assert entry.ttl == clock.now + CORRECTED_TTL
 
 
-def test_a_different_anime_does_not_inherit_corrected(tmp_path):
-    cache = make(tmp_path, Clock())
+def test_a_detection_past_a_correction_goes_beside_it(tmp_path):
+    cache = make(tmp_path)
     cache.put(PATH, INFO, corrected=True)
-    cache.put(PATH, replace(INFO, anime_id=INFO.anime_id + 1))
-    assert not cache.get(PATH, "Show").corrected
+    cache.put("/anime/Show/Show - 25.mkv", replace(INFO, anime_id=8, absolute_episode=25))
+    cache.save()
+
+    reread = make(tmp_path)
+    corrected, detected = reread.get(PATH, "Show", 13), reread.get(PATH, "Show", 26)
+    assert (corrected.anime_id, corrected.corrected, corrected.info_for(13).episode) == (7, True, 1)
+    assert (detected.anime_id, detected.corrected, detected.info_for(26).episode) == (8, False, 2)
+
+
+def test_dropping_an_expired_entry_keeps_one_renewed_meanwhile(tmp_path):
+    clock = Clock()
+    old = make(tmp_path, clock)
+    old.put(PATH, INFO)
+    old.save()
+    clock.now += 25 * 3600
+    other, correcting = make(tmp_path, clock), make(tmp_path, clock)
+    assert other.get("/b/x.mkv", "Other") is None
+    correcting.put(PATH, replace(INFO, anime_id=8), corrected=True)
+    correcting.save()
+    other.save()
+    assert make(tmp_path, clock).get(PATH, "Show").anime_id == 8
+
+
+def test_a_correction_made_while_another_run_detects_is_kept(tmp_path):
+    detecting, correcting = make(tmp_path), make(tmp_path)
+    assert detecting.get(PATH, "Show") is None
+    correcting.put(PATH, replace(INFO, anime_id=8), corrected=True)
+    correcting.save()
+    detecting.put(PATH, INFO)
+    detecting.save()
+    assert make(tmp_path).get(PATH, "Show").anime_id == 8
 
 
 def test_shows_in_one_directory_keep_their_own_entries(tmp_path):

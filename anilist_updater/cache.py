@@ -105,6 +105,11 @@ def _key(filepath: str, title: str) -> str:
     return f"{directory}|{fold_title(title)}" if directory else f"title:{title}"
 
 
+def _beside(key: str) -> str:
+    """Where a detection goes for episodes outside the user's correction, so as not to replace it."""
+    return f"{key}|detected"
+
+
 def _legacy_key(filepath: str) -> str:
     import hashlib  # ruff: ignore[import-outside-top-level]
 
@@ -186,16 +191,16 @@ class Cache:
         self._clock = clock
         self._changed: set[str] = set()
         self._dropped: set[str] = set()
+        self._loaded: dict[str, Any] = {}
 
     @cached_property
     def _entries(self) -> dict[str, Entry]:
         now, entries = self._clock(), {}
         try:
-            raw = _read_json(self._path, dict)
+            self._loaded = _read_json(self._path, dict)
         except OSError as e:
             log.warning("Failed reading the cache: %s", e)
-            raw = {}
-        for key, value in raw.items():
+        for key, value in self._loaded.items():
             try:
                 entry = Entry.from_json(value)
             except (KeyError, ValueError, TypeError, AttributeError):
@@ -221,28 +226,33 @@ class Cache:
                     break
         return self._entries.get(key)
 
-    def get(self, filepath: str, guessed_name: str) -> Entry | None:
-        """Look up the directory's entry for this title."""
-        entry = self._entry(filepath, guessed_name)
+    def get(self, filepath: str, guessed_name: str, episode: int | None = None) -> Entry | None:
+        """Look up the directory's entry for this title, or the one beside a correction that lacks the episode."""
+        key, entry = _key(filepath, guessed_name), self._entry(filepath, guessed_name)
         if entry is None:
             return None
+        if episode is not None and not entry.info_for(episode) and _beside(key) in self._entries:
+            key = _beside(key)
+            entry = self._entries[key]
 
         if self.sliding or entry.corrected:
             window = CORRECTED_TTL if entry.corrected else self._ttl
             now = self._clock()
             if entry.ttl <= now + window / 2:
                 entry.ttl = now + window
-                self._changed.add(_key(filepath, guessed_name))
+                self._changed.add(key)
         return entry
 
     def put(self, filepath: str, info: AnimeInfo, *, corrected: bool = False) -> None:
-        """Store `info` for the file's directory; once corrected, an entry stays corrected."""
+        """Store `info` for the file's directory; once corrected, an entry stays corrected and isn't replaced."""
         if info.anime_id is None or info.episode is None:
             return
+        key, offset = _key(filepath, info.guessed_name), info.absolute_episode - info.episode
         previous = self._entry(filepath, info.guessed_name)
-        corrected = corrected or bool(previous and previous.corrected and previous.anime_id == info.anime_id)
+        if previous and previous.corrected and not corrected:
+            corrected = (previous.anime_id, previous.offset) == (info.anime_id, offset)
+            key = key if corrected else _beside(key)
 
-        key = _key(filepath, info.guessed_name)
         self._entries[key] = Entry(
             guessed_name=info.guessed_name,
             anime_id=info.anime_id,
@@ -250,7 +260,7 @@ class Cache:
             current_progress=info.current_progress,
             total_episodes=info.total_episodes,
             current_status=info.current_status,
-            offset=info.absolute_episode - info.episode,
+            offset=offset,
             corrected=corrected,
             ttl=self._clock() + (CORRECTED_TTL if corrected else self._ttl),
             mal_id=info.mal_id,
@@ -264,8 +274,11 @@ class Cache:
         with _locked(self._path.with_suffix(".lock")):
             try:
                 stored = _read_json(self._path, dict, replacing=True)
-                payload = {key: value for key, value in stored.items() if key not in self._dropped}
-                payload.update({key: self._entries[key].to_json() for key in self._changed})
+                # Another run may have renewed what this one dropped, or corrected what it detected
+                payload = {k: v for k, v in stored.items() if k not in self._dropped or v != self._loaded.get(k)}
+                for key in self._changed:
+                    if self._entries[key].corrected or not (payload.get(key) or {}).get("corrected"):
+                        payload[key] = self._entries[key].to_json()
                 _write_json(self._path, payload)
             except OSError as e:
                 log.warning("Failed saving cache: %s", e)

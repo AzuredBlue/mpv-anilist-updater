@@ -176,6 +176,20 @@ def test_correct_without_detection_parses_the_path(tmp_path):
     assert (outcome.info.anime_id, outcome.info.guessed_name, outcome.info.episode) == (3, "Show", 5)
 
 
+def test_a_correction_survives_watching_past_it(tmp_path):
+    """Files numbered 1-24 in one folder, the first 12 corrected: file 13 is another entry."""
+    client = RecordingClient(user=[media(1, 24, entry=ENTRY)], by_id={2: media(2, 12, entry=ENTRY)})
+    service = make(tmp_path, client)
+    service.correct(PATH, service.info(PATH).info, Correction(2))
+
+    later = PATH.replace("05", "13")
+    assert make(tmp_path, client).info(later).info.anime_id == 1
+    searches = client.searches
+    assert make(tmp_path, client).info(PATH).info.anime_id == 2
+    assert make(tmp_path, client).info(later).info.anime_id == 1
+    assert client.searches == searches
+
+
 def test_update_does_not_re_add_a_removed_entry(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12)})
     info = AnimeInfo(anime_id=1, episode=5, current_progress=4, current_status=Status.CURRENT, total_episodes=12)
