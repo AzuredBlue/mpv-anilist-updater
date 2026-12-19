@@ -9,12 +9,13 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, TypeVar
 
 from .models import AnimeInfo, Options, Status
 from .release import fold_title
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 CACHE_PATH = Path(__file__).resolve().parent.parent / "cache.json"
 QUEUE_PATH = Path(__file__).resolve().parent.parent / "queue.json"
@@ -46,6 +47,26 @@ def _write_json(path: Path, payload: object) -> None:
     except BaseException:
         Path(tmp.name).unlink(missing_ok=True)
         raise
+
+
+def _read_json(path: Path, kind: type[T], *, replacing: bool = False) -> T:
+    """Read `path`, as an empty `kind` when it doesn't exist or is damaged.
+
+    A damaged file is kept as `<name>.bad` before `replacing` it, so a typo made in it doesn't cost the rest. One
+    that can't be read raises, as writing over it would lose what it holds.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return kind()
+    except ValueError:
+        raw = None
+    if isinstance(raw, kind):
+        return raw
+    if replacing:
+        log.warning("%s is damaged, keeping it as %s.bad", path, path.name)
+        path.replace(path.with_name(f"{path.name}.bad"))
+    return kind()
 
 
 @contextmanager
@@ -165,17 +186,15 @@ class Cache:
         self._changed: set[str] = set()
         self._dropped: set[str] = set()
 
-    def _read(self) -> dict[str, Any]:
-        try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return raw if isinstance(raw, dict) else {}
-
     @cached_property
     def _entries(self) -> dict[str, Entry]:
         now, entries = self._clock(), {}
-        for key, value in self._read().items():
+        try:
+            raw = _read_json(self._path, dict)
+        except OSError as e:
+            log.warning("Failed reading the cache: %s", e)
+            raw = {}
+        for key, value in raw.items():
             try:
                 entry = Entry.from_json(value)
             except (KeyError, ValueError, TypeError, AttributeError):
@@ -242,9 +261,10 @@ class Cache:
         if not (self._changed or self._dropped):
             return
         with _locked(self._path.with_suffix(".lock")):
-            payload = {key: value for key, value in self._read().items() if key not in self._dropped}
-            payload.update({key: self._entries[key].to_json() for key in self._changed})
             try:
+                stored = _read_json(self._path, dict, replacing=True)
+                payload = {key: value for key, value in stored.items() if key not in self._dropped}
+                payload.update({key: self._entries[key].to_json() for key in self._changed})
                 _write_json(self._path, payload)
             except OSError as e:
                 log.warning("Failed saving cache: %s", e)
@@ -264,13 +284,8 @@ class Pending:
         """Create a queue over `path`."""
         self._path = path
 
-    def _read(self) -> list[dict[str, Any]]:
-        try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        if not isinstance(raw, list):
-            return []
+    def _read(self, *, replacing: bool = False) -> list[dict[str, Any]]:
+        raw = _read_json(self._path, list, replacing=replacing)
         return [item for item in raw if isinstance(item, dict) and isinstance(item.get("path"), str)]
 
     def _locked(self) -> AbstractContextManager[None]:
@@ -289,7 +304,12 @@ class Pending:
     def items(self) -> list[tuple[str, AnimeInfo]]:
         """The queued updates, oldest first; entries that can't be read are left out."""
         items = []
-        for raw in self._read():
+        try:
+            stored = self._read()
+        except OSError as e:
+            log.warning("Failed reading the queue: %s", e)
+            stored = []
+        for raw in stored:
             try:
                 info = AnimeInfo.from_dict(raw.get("info"))
             except (ValueError, TypeError, AttributeError):
@@ -302,7 +322,7 @@ class Pending:
         """Queue an update; the same one twice is kept once. A failed write raises, as the update would be lost."""
         item = json.loads(json.dumps(self._item(path, info)))
         with self._locked():
-            items = self._read()
+            items = self._read(replacing=True)
             if item not in items:
                 self._write([*items, item])
 
@@ -310,11 +330,11 @@ class Pending:
         """Forget a queued update once it is done; a failed write only means it is tried again."""
         item = json.loads(json.dumps(self._item(path, info)))
         with self._locked():
-            items = self._read()
-            if item not in items:
-                return
-            items.remove(item)
             try:
+                items = self._read()
+                if item not in items:
+                    return
+                items.remove(item)
                 self._write(items)
             except OSError as e:
                 log.warning("Failed saving the queue: %s", e)

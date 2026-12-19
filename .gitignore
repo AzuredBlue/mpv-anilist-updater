@@ -5,6 +5,7 @@ queue.json
 queue.lock
 cache.lock
 *.tmp
+*.bad
 __pycache__
 .vscode
 .pytest_cache

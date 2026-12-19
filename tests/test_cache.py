@@ -1,6 +1,9 @@
 import json
 import os
 from dataclasses import replace
+from pathlib import Path
+
+import pytest
 
 from anilist_updater import cache as cache_module
 from anilist_updater.cache import CORRECTED_TTL, LOCK_STALE, Cache, Pending, _key, _legacy_key
@@ -236,3 +239,63 @@ def test_queue_change_releases_its_lock(tmp_path):
     queue.remove(PATH, replace(INFO, anime_id=3))
     assert not (tmp_path / "queue.lock").exists()
     assert not (tmp_path / "queue.json").exists()
+
+
+def test_a_damaged_file_is_kept_aside_when_it_is_replaced(tmp_path):
+    """A typo made while editing cache.json by hand must not cost every correction in it."""
+    (tmp_path / "cache.json").write_text('{"corrections": ', encoding="utf-8")
+    (tmp_path / "queue.json").write_text('["updates" ', encoding="utf-8")
+    cache = make(tmp_path)
+    cache.put(PATH, INFO)
+    cache.save()
+    Pending(tmp_path / "queue.json").add(PATH, INFO)
+    assert make(tmp_path).get(PATH, "Show") is not None
+    assert (tmp_path / "cache.json.bad").read_text(encoding="utf-8") == '{"corrections": '
+    assert (tmp_path / "queue.json.bad").read_text(encoding="utf-8") == '["updates" '
+
+
+def test_a_byte_order_mark_is_no_damage(tmp_path):
+    cache, queue = make(tmp_path), Pending(tmp_path / "queue.json")
+    cache.put(PATH, INFO)
+    cache.save()
+    queue.add(PATH, INFO)
+    for file in (tmp_path / "cache.json", tmp_path / "queue.json"):
+        file.write_text(file.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    assert make(tmp_path).get(PATH, "Show") is not None
+    assert len(queue.items()) == 1
+
+
+def unreadable(monkeypatch, name):
+    read = Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self.name == name:
+            raise PermissionError(13, "in use by another process", str(self))
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+
+
+def test_a_cache_that_cannot_be_read_is_not_overwritten(tmp_path, monkeypatch):
+    cache = make(tmp_path)
+    cache.put(PATH, INFO, corrected=True)
+    cache.save()
+    with monkeypatch.context() as patch:
+        unreadable(patch, "cache.json")
+        other = make(tmp_path)
+        assert other.get(PATH, "Show") is None
+        other.put("/b/Other - 01.mkv", replace(INFO, guessed_name="Other"))
+        other.save()
+    assert make(tmp_path).get(PATH, "Show").corrected
+
+
+def test_a_queue_that_cannot_be_read_is_not_overwritten(tmp_path, monkeypatch):
+    queue = Pending(tmp_path / "queue.json")
+    queue.add(PATH, INFO)
+    with monkeypatch.context() as patch:
+        unreadable(patch, "queue.json")
+        assert queue.items() == []
+        with pytest.raises(PermissionError):
+            queue.add(PATH, replace(INFO, episode=2))
+        queue.remove(PATH, INFO)
+    assert queue.items() == [(PATH, INFO)]
