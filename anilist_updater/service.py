@@ -153,7 +153,12 @@ class Service:
         return Drained(sent, dropped, waiting)
 
     def _queue(self, path: str, info: AnimeInfo | None, reason: AniListError) -> Outcome:
-        self.pending.add(path, info)
+        try:
+            self.pending.add(path, info)
+        except OSError as e:
+            raise AniListError(
+                f"{_label(path, info)} was not recorded. {reason} Nor could it be queued: {e}"
+            ) from e
         message = f"{_label(path, info)} will be sent later. {reason}"
         if reason.status in AUTH_ERRORS:  # for the user to fix, so shown as an error
             raise AniListError(message, reason.status) from reason
@@ -275,6 +280,7 @@ class Service:
 
         info = replace(info, episode=episode)
         self.cache.put(path, info, corrected=id_changed or episode_changed)
-        self.cache.save()
+        if not self.cache.save() and (id_changed or episode_changed):
+            changes.append("Only for now, as cache.json couldn't be written")
         self.drain()
         return Outcome(info, f'Corrected "{info.anime_name}" (ID: {info.anime_id}) | ' + " | ".join(changes))

@@ -613,6 +613,30 @@ def test_a_correction_is_kept_when_anilist_refuses_its_status(offline):
     assert client.saves == [(2, Status.CURRENT, 3)]
 
 
+def test_a_correction_that_cannot_be_written_says_so(detected, monkeypatch):
+    client, service, info = detected
+    client.by_id[2] = media(2, 24)
+
+    def refuse(*_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(cache_module, "_write_json", refuse)
+    outcome = service.correct(PATH, info, Correction(2))
+    assert outcome.info.anime_id == 2
+    assert outcome.message.endswith("| Only for now, as cache.json couldn't be written")
+
+
+def test_an_update_that_can_be_neither_sent_nor_queued_says_so(offline, monkeypatch):
+    _, service, _ = offline
+
+    def refuse(*_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(cache_module, "_write_json", refuse)
+    with pytest.raises(AniListError, match=r'"Show 1" episode 5 was not recorded.*maintenance.*Permission denied'):
+        service.update(PATH, episode(5))
+
+
 def test_correct_sends_the_queue_after_applying_the_correction(offline):
     client, service, queue = offline
     service.update(PATH, episode(5))

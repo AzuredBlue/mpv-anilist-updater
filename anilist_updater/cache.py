@@ -281,10 +281,10 @@ class Cache:
         )
         self._changed.add(key)
 
-    def save(self) -> None:
-        """Write the cache if it changed, atomically so an interrupted run can't corrupt it."""
+    def save(self) -> bool:
+        """Write the cache if it changed, atomically so an interrupted run can't corrupt it; False if it can't be."""
         if not (self._changed or self._dropped):
-            return
+            return True
         with _locked(self._path.with_suffix(".lock")):
             try:
                 stored = _read_json(self._path, dict, replacing=True)
@@ -296,9 +296,10 @@ class Cache:
                 _write_json(self._path, payload)
             except OSError as e:
                 log.warning("Failed saving cache: %s", e)
-            else:
-                self._changed.clear()
-                self._dropped.clear()
+                return False
+        self._changed.clear()
+        self._dropped.clear()
+        return True
 
 
 class Pending:
