@@ -23,6 +23,7 @@ local JOINER = "\239\187\191"
 local deps
 local osd = mp.create_osd_overlay("ass-events")
 local state = { active = false }
+local applying = false
 -- Search results by query. Outlives the overlay, so reopening it or retyping costs nothing.
 local memo = {}
 
@@ -326,7 +327,9 @@ local function submit()
     close()
     mp.osd_message("Applying correction...", 2)
 
+    applying = true
     deps.backend.call("correct", { info = info, correction = correction }, function(response)
+        applying = false
         if response.ok and response.info and generation == deps.generation() then
             deps.set_info(response.info)
         end
@@ -470,6 +473,16 @@ local function open()
             prefill(info)
         end
     end)
+end
+
+-- Whether a correction is on its way to AniList.
+function M.applying()
+    return applying
+end
+
+-- Whether the user is correcting the current file, so its detection may be wrong.
+function M.correcting()
+    return applying or (state.active and state.generation == deps.generation())
 end
 
 -- deps: backend, notify(response, manual), ensure_info(callback), generation(), set_info(info)

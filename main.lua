@@ -8,6 +8,8 @@ local silent = config.options.SILENT_MODE
 local state = {
     info = nil, -- detected anime for the current file
     generation = 0, -- bumped per file, so late responses for a previous file are dropped
+    corrected = nil, -- the info of the last correction, which goes before responses to requests made earlier
+    tracked = false, -- whether the current file is updated automatically
     waiting = {}, -- callbacks for the detection in flight
     fetching = false,
 }
@@ -55,7 +57,7 @@ local function ensure_info(callback)
             return
         end
         state.fetching = false
-        state.info = response.ok and response.info or nil
+        state.info = state.corrected or (response.ok and response.info or nil)
         if state.info then
             local detected = (state.info.anime_name or "?") .. " #" .. (state.info.episode or "?")
             msg.info("Detected anime: " .. detected)
@@ -81,9 +83,9 @@ local function update_anilist(manual)
         osd("Updating AniList...", 2)
     end
 
-    local generation = state.generation
+    local generation, corrected = state.generation, state.corrected
     backend.call("update", { info = state.info }, function(result)
-        if result.ok and result.info and generation == state.generation then
+        if result.ok and result.info and generation == state.generation and corrected == state.corrected then
             state.info = result.info
             progress_timer:kill()
         end
@@ -135,12 +137,16 @@ local function update_if_watched()
     end
 end
 
-progress_timer = mp.add_periodic_timer(1, update_if_watched)
+progress_timer = mp.add_periodic_timer(1, function()
+    if not overlay.correcting() then
+        update_if_watched()
+    end
+end)
 progress_timer:kill()
 
--- For what was watched since the last tick
+-- For what was watched since the last tick, or while a correction was left open
 mp.add_hook("on_unload", 50, function()
-    if progress_timer:is_enabled() then
+    if progress_timer:is_enabled() and not overlay.applying() then
         update_if_watched()
     end
 end)
@@ -148,7 +154,8 @@ end)
 mp.register_event("file-loaded", function()
     progress_timer:kill()
     state.generation = state.generation + 1
-    state.info, state.waiting, state.fetching = nil, {}, false
+    state.info, state.corrected, state.waiting = nil, nil, {}
+    state.fetching, state.tracked = false, false
 
     if not backend.is_ani_cli() then
         local path = backend.get_path()
@@ -159,6 +166,7 @@ mp.register_event("file-loaded", function()
 
     -- Detect early so the update and the keybinds have the info ready
     ensure_info()
+    state.tracked = true
     progress_timer:resume()
 end)
 
@@ -175,5 +183,12 @@ overlay.init({
     notify = notify,
     ensure_info = ensure_info,
     generation = function() return state.generation end,
-    set_info = function(info) state.info = info end,
+    set_info = function(info)
+        local old = state.info or {}
+        state.info, state.corrected = info, info
+        -- An update already made went to another entry or episode, so the corrected one is still due
+        if state.tracked and (info.anime_id ~= old.anime_id or info.episode ~= old.episode) then
+            progress_timer:resume()
+        end
+    end,
 })
