@@ -69,13 +69,27 @@ def _read_json(path: Path, kind: type[T], *, replacing: bool = False) -> T:
     return kind()
 
 
+def _is_stale(lock: Path) -> bool:
+    return time.time() - lock.stat().st_mtime > LOCK_STALE
+
+
+def _remove_stale(lock: Path) -> None:
+    # One run at a time, looking again: by now another may have put its own lock there
+    with _locked(lock.with_name(f"{lock.name}.lock")) as held:
+        if held and _is_stale(lock):
+            lock.unlink()
+
+
 @contextmanager
-def _locked(lock: Path) -> Generator[None, None, None]:
+def _locked(lock: Path) -> Generator[bool, None, None]:
     """Hold the lock file `lock` while a change is read and written, so two runs can't overwrite each other.
 
     The lock is a file created exclusively, which every OS does atomically. One left behind by a killed run
     is taken over after `LOCK_STALE` seconds; if it can't be had in `LOCK_WAIT` the change goes ahead
     anyway, as losing the update is worse than the small chance of a clash.
+
+    Yields:
+        bool: Whether the lock is held.
     """
     deadline, held = time.monotonic() + LOCK_WAIT, False
     while not held and time.monotonic() < deadline:
@@ -84,8 +98,8 @@ def _locked(lock: Path) -> Generator[None, None, None]:
             held = True
         except FileExistsError:
             try:
-                if time.time() - lock.stat().st_mtime > LOCK_STALE:
-                    lock.unlink(missing_ok=True)
+                if _is_stale(lock):
+                    _remove_stale(lock)
                     continue
             except OSError:
                 pass
@@ -93,7 +107,7 @@ def _locked(lock: Path) -> Generator[None, None, None]:
         except OSError:
             break
     try:
-        yield
+        yield held
     finally:
         if held:
             lock.unlink(missing_ok=True)

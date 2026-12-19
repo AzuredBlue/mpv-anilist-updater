@@ -262,6 +262,25 @@ def test_queue_change_takes_over_a_lock_left_by_a_killed_run(tmp_path):
     assert not lock.exists()
 
 
+def test_a_stale_lock_taken_over_by_another_run_first_is_left_to_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_module, "LOCK_WAIT", 0.1)
+    lock = tmp_path / "queue.lock"
+    lock.touch()
+    os.utime(lock, (1, 1))
+
+    stat = Path.stat
+
+    def then_the_other_run(self, **kwargs):
+        seen = stat(self, **kwargs)
+        if self == lock:
+            os.utime(lock)  # as new as the other run's own
+        return seen
+
+    monkeypatch.setattr(Path, "stat", then_the_other_run)
+    Pending(tmp_path / "queue.json").add(PATH, replace(INFO, anime_id=3))
+    assert lock.exists()
+
+
 def test_queue_change_releases_its_lock(tmp_path):
     queue = Pending(tmp_path / "queue.json")
     queue.add(PATH, replace(INFO, anime_id=3))

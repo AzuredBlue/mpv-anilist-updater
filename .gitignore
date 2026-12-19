@@ -2,8 +2,7 @@ anilistToken.txt
 anilistUpdater.conf
 cache.json
 queue.json
-queue.lock
-cache.lock
+*.lock
 *.tmp
 *.bad
 __pycache__
