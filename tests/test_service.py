@@ -456,6 +456,25 @@ def test_correction_made_after_the_outage_redirects_the_queued_episode(offline):
     assert client.saves == [(2, Status.CURRENT, 5)]
 
 
+def test_a_correction_is_kept_when_anilist_refuses_its_status(offline):
+    client, service, queue = offline
+    client.down = False
+    detected = episode(5)
+
+    def refuse(*_args, **_kwargs):
+        raise AniListError("Too Many Requests.", 429, retryable=True)
+
+    save, client.save_entry = client.save_entry, refuse
+    with pytest.raises(AniListError, match="Too Many"):
+        service.correct(PATH, detected, Correction(2, episode=3, status=Status.PAUSED))
+    client.save_entry = save
+
+    # mpv still holds the detection, as the response was an error
+    fresh = queue_make(queue.parent, client)
+    fresh.update(PATH, detected)
+    assert client.saves == [(2, Status.CURRENT, 3)]
+
+
 def test_correct_sends_the_queue_after_applying_the_correction(offline):
     client, service, queue = offline
     service.update(PATH, episode(5))

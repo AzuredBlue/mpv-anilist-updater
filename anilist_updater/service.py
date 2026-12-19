@@ -83,7 +83,7 @@ class Service:
         return info, saves, updated
 
     def _mapped(self, path: str, info: AnimeInfo) -> AnimeInfo:
-        """A queued detection as the user's correction since then maps it, if they made one."""
+        """An earlier detection as the user's correction since then maps it, if they made one."""
         entry = self.cache.get(path, info.guessed_name)
         return (entry and entry.corrected and entry.info_for(info.absolute_episode)) or info
 
@@ -190,6 +190,7 @@ class Service:
             SkipUpdate: If the episode shouldn't be recorded.
         """
         seen, first = {}, Drained()
+        info = self._mapped(path, info)
         try:
             if info.anime_id is not None:
                 first = self.drain(seen, info.anime_id)
@@ -239,6 +240,9 @@ class Service:
                 changes.append(f"Status: {info.current_status or 'None'}->{status}")
             if score is not None:
                 changes.append(f"Score: {score:g}" if score else "Score: cleared")
+            if id_changed or episode_changed:  # kept even if AniList refuses what follows
+                self.cache.put(path, replace(info, episode=episode), corrected=True)
+                self.cache.save()
             self.client.save_entry(correction.anime_id, status, score=score)
             info = replace(info, current_status=status or info.current_status)
 
