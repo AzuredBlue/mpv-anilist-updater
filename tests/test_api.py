@@ -180,3 +180,15 @@ def test_the_outage_403_keeps_anilists_message(monkeypatch):
     with pytest.raises(AniListError, match="temporarily disabled") as caught:
         post(monkeypatch, error)
     assert caught.value.retryable
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"token\n", b"\xef\xbb\xbftoken\r\n", "token\r\n".encode("utf-16"), b"\n token \n"],
+    ids=["plain", "utf-8 with a byte order mark", "utf-16", "blank first line"],
+)
+def test_the_token_is_read_however_the_editor_saved_it(tmp_path, raw):
+    path = tmp_path / "token.txt"
+    path.write_bytes(raw)
+    client = api.AniListClient.from_token_file(path)
+    assert client._token == "token"  # ruff: ignore[private-member-access, hardcoded-password-string]

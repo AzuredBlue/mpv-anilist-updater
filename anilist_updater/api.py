@@ -138,12 +138,13 @@ class AniListClient:
 
     @classmethod
     def from_token_file(cls, path: Path = TOKEN_PATH) -> Self:
-        """Read the token from the first line of `path`."""
+        """Read the token from `path`, also when Notepad or PowerShell saved it with a byte order mark or as UTF-16."""
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            raw = path.read_bytes()
         except OSError:
             return cls(None)
-        return cls(lines[0].strip() if lines else None)
+        words = raw.decode("utf-16" if raw[:2] in {b"\xff\xfe", b"\xfe\xff"} else "ascii", "ignore").split()
+        return cls(words[0] if words else None)
 
     def _post(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         # Imported here: a cache hit never gets this far, and they are a quarter of the start-up time.
