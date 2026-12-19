@@ -456,6 +456,76 @@ class Shared(RecordingClient):
         return dict(self.entry)
 
 
+class Offline(Flaky):
+    """Also fails to search while `down`, so nothing new can be detected."""
+
+    def search(self, title, year, formats):
+        if self.down:
+            raise self.error
+        return super().search(title, year, formats)
+
+
+@pytest.fixture
+def undetected(tmp_path):
+    client = Offline(user=[media(1, 12, entry=ENTRY)], by_id={1: media(1, 12, entry=ENTRY)})
+    client.down = True
+    return client, queue_make(tmp_path, client), tmp_path / "queue.json"
+
+
+def test_an_update_detects_the_anime_itself_when_it_was_not(undetected):
+    client, service, _ = undetected
+    client.down = False
+    outcome = service.update(PATH, None)
+    assert (outcome.info.anime_id, outcome.info.current_progress) == (1, 5)
+    assert client.saves == [(1, Status.CURRENT, 5)]
+    assert (client.searches, client.requests) == (1, 0)  # the search already read the entry
+
+
+def test_an_episode_that_could_not_be_detected_is_queued_by_its_path(undetected):
+    client, service, queue = undetected
+    outcome = service.update(PATH, None)
+    assert "[Group] Show - 05 [1080p].mkv will be sent later" in outcome.message
+    assert json.loads(queue.read_text()) == [{"path": PATH, "info": None}]
+
+    client.down = False
+    outcome = service.update(PATH.replace("05", "06"), None)
+    assert client.saves == [(1, Status.CURRENT, 5), (1, Status.CURRENT, 6)]
+    assert outcome.message.endswith("(+1 queued sent)")
+    assert not queue.exists()
+
+
+def test_a_path_queued_while_down_is_detected_after_the_next_detection(undetected):
+    client, service, queue = undetected
+    service.update(PATH, None)
+    client.down = False
+    service.info("/anime/Show - 06.mkv")
+    assert client.saves == [(1, Status.CURRENT, 5)]
+    assert not queue.exists()
+
+
+def test_a_queued_path_still_waits_while_anilist_is_down(undetected):
+    _, service, queue = undetected
+    service.update(PATH, None)
+    service.update(PATH, None)
+    assert service.drain().waiting
+    assert len(json.loads(queue.read_text())) == 1
+
+
+def test_a_file_that_is_no_episode_is_not_queued(undetected):
+    _, service, queue = undetected
+    with pytest.raises(SkipUpdate, match="an extra"):
+        service.update("/anime/Show - NCOP.mkv", None)
+    assert not queue.exists()
+
+
+def test_a_queued_path_that_is_not_on_anilist_is_dropped(undetected):
+    client, service, queue = undetected
+    service.update(PATH, None)
+    client.down, client.user = False, []
+    assert service.drain().dropped == 1
+    assert not queue.exists()
+
+
 def test_an_update_during_another_runs_drain_does_not_lower_the_progress(tmp_path, monkeypatch):
     monkeypatch.setattr(cache_module, "LOCK_WAIT", 0.1)
     draining, updating = Shared(), Shared()

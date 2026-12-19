@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from .api import AniListClient
 from .cache import Cache, Pending
@@ -42,6 +43,10 @@ def _update_message(before: AnimeInfo, after: AnimeInfo, saves: list[Save]) -> s
     if len(saves) > 1 or after.current_status != before.current_status:
         return f'Updated "{name}" to {after.current_status} with progress: {after.current_progress}'
     return f'Updated "{name}" to: {after.current_progress}'
+
+
+def _label(path: str, info: AnimeInfo | None) -> str:
+    return f'"{info.anime_name or info.guessed_name}" episode {info.episode}' if info else Path(path).name
 
 
 class Service:
@@ -88,21 +93,22 @@ class Service:
         entry = self.cache.get(path, info.guessed_name)
         return (entry and entry.corrected and entry.info_for(info.absolute_episode)) or info
 
-    def _send(self, path: str, queued: AnimeInfo, seen: dict[int, AnimeInfo]) -> str | AniListError:
+    def _send(self, path: str, queued: AnimeInfo | None, seen: dict[int, AnimeInfo]) -> str | AniListError:
         """Try one queued update: "sent", "dropped" (can't be done, ever), "failed" (kept) or why to wait."""
         try:
-            info, _, updated = self._apply(path, self._mapped(path, queued), seen)
+            info = self._mapped(path, queued) if queued else self._detect(path, seen)
+            info, _, updated = self._apply(path, info, seen)
         except SkipUpdate as e:
-            log.info("Dropped queued update (%s): %s", queued.anime_name, e)
+            log.info("Dropped queued update (%s): %s", _label(path, queued), e)
             return "dropped"
         except AniListError as e:
             if e.retryable or e.status in AUTH_ERRORS:
                 log.info("Queued updates wait, AniList says: %s", e)
                 return e
-            log.warning("Dropped queued update (%s): %s", queued.anime_name, e)
+            log.warning("Dropped queued update (%s): %s", _label(path, queued), e)
             return "dropped"
         except Exception:
-            log.warning("Couldn't send queued update (%s); keeping it", queued.anime_name, exc_info=True)
+            log.warning("Couldn't send queued update (%s); keeping it", _label(path, queued), exc_info=True)
             return "failed"
         log.info('Sent queued update: "%s" to %s', info.anime_name, updated.current_progress)
         return "sent"
@@ -116,14 +122,15 @@ class Service:
 
         Args:
             seen (dict[int, AnimeInfo] | None): Entries already read this run, to not read them again.
-            anime_id (int | None): Send only the updates of this anime.
+            anime_id (int | None): Send only the updates of this anime, and those not detected yet.
 
         Returns:
             Drained: How many updates were sent and dropped, and whether AniList made it stop.
         """
 
-        def wanted() -> list[tuple[str, AnimeInfo]]:
-            return [(path, info) for path, info in self.pending.items() if anime_id in {None, info.anime_id}]
+        def wanted() -> list[tuple[str, AnimeInfo | None]]:
+            items = self.pending.items()
+            return [(path, info) for path, info in items if not info or anime_id in {None, info.anime_id}]
 
         if not wanted():
             return Drained()
@@ -145,16 +152,25 @@ class Service:
         self.cache.save()
         return Drained(sent, dropped, waiting)
 
-    def _queue(self, path: str, info: AnimeInfo, reason: AniListError) -> Outcome:
+    def _queue(self, path: str, info: AnimeInfo | None, reason: AniListError) -> Outcome:
         self.pending.add(path, info)
-        name = info.anime_name or info.guessed_name
-        message = f'"{name}" episode {info.episode} will be sent later. {reason}'
+        message = f"{_label(path, info)} will be sent later. {reason}"
         if reason.status in AUTH_ERRORS:  # for the user to fix, so shown as an error
             raise AniListError(message, reason.status) from reason
         return Outcome(info, message)
 
     def info(self, path: str) -> Outcome:
-        """Detect the anime and episode for a file, from the cache when it knows the directory.
+        """Detect the anime and episode for a file and, if AniList had to be asked, send the queue."""
+        seen = {}
+        info = self._detect(path, seen)
+        if seen:  # it is reachable
+            self.drain(seen)
+        return Outcome(info)
+
+    def _detect(self, path: str, seen: dict[int, AnimeInfo]) -> AnimeInfo:
+        """Find the anime and episode for a file, from the cache when it knows the directory.
+
+        An entry that had to be read from AniList is added to `seen`.
 
         Raises:
             AniListError: If the anime has to be looked up and AniList can't answer.
@@ -182,14 +198,12 @@ class Service:
         if (not cached or stale) and info.current_progress is not None:
             self.cache.put(path, info)
         self.cache.save()
-
-        # Only a detection that asked AniList shows it is reachable.
         if not cached or stale:
-            self.drain()
-        return Outcome(info)
+            seen.setdefault(info.anime_id, info)
+        return info
 
-    def update(self, path: str, info: AnimeInfo) -> Outcome:
-        """Record the info's episode on AniList according to the user's options.
+    def update(self, path: str, info: AnimeInfo | None) -> Outcome:
+        """Record the info's episode on AniList according to the user's options, detecting it if there is none.
 
         If AniList can't be reached, or has no valid token, the update is queued instead. Queued episodes of the
         same anime go first, so they don't land behind this one; the other queued ones are sent once it has
@@ -200,8 +214,8 @@ class Service:
             SkipUpdate: If the episode shouldn't be recorded.
         """
         seen, first = {}, Drained()
-        info = self._mapped(path, info)
-        try:
+        try:  # ruff: ignore[too-many-statements-in-try-clause]
+            info = self._mapped(path, info) if info else self._detect(path, seen)
             if info.anime_id is not None:
                 first = self.drain(seen, info.anime_id)
             if first.waiting:

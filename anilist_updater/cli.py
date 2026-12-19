@@ -32,8 +32,6 @@ def _run(request: dict[str, Any]) -> Outcome:
         case "info":
             return service.info(path)
         case "update":
-            if info is None:
-                raise SkipUpdate("Anime info not loaded yet.")
             return service.update(path, info)
         case "correct":
             return service.correct(path, info, Correction.from_dict(request["correction"]))

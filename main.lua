@@ -72,29 +72,22 @@ local function ensure_info(callback)
     end)
 end
 
+-- Without an info the backend detects the anime itself, or keeps the file for later if AniList can't be reached.
+-- It isn't waited for here, as a detection is killed when the file changes and the update would go with it.
 local function update_anilist(manual)
-    if manual then
+    if not (state.info or mp.get_property("path")) then
+        return mp.osd_message("No file is currently playing.", 3)
+    elseif manual then
         osd("Updating AniList...", 2)
     end
 
-    ensure_info(function(info, response)
-        if not info then
-            if response and response.kind ~= "cancelled" and response.message then
-                notify(response, manual)
-            elseif manual then
-                mp.osd_message("Error: Anime info not loaded yet.", 3)
-            end
-            return
+    local generation = state.generation
+    backend.call("update", { info = state.info }, function(result)
+        if result.ok and result.info and generation == state.generation then
+            state.info = result.info
+            progress_timer:kill()
         end
-
-        local generation = state.generation
-        backend.call("update", { info = info }, function(result)
-            if result.ok and result.info and generation == state.generation then
-                state.info = result.info
-                progress_timer:kill()
-            end
-            notify(result, manual)
-        end)
+        notify(result, manual)
     end)
 end
 

@@ -330,11 +330,11 @@ class Pending:
             self._path.unlink(missing_ok=True)
 
     @staticmethod
-    def _item(path: str, info: AnimeInfo) -> dict[str, Any]:
-        return {"path": path, "info": info.to_dict()}
+    def _item(path: str, info: AnimeInfo | None) -> dict[str, Any]:
+        return {"path": path, "info": info and info.to_dict()}
 
-    def items(self) -> list[tuple[str, AnimeInfo]]:
-        """The queued updates, oldest first; entries that can't be read are left out."""
+    def items(self) -> list[tuple[str, AnimeInfo | None]]:
+        """The queued updates, oldest first, without an info if the file wasn't detected; unreadable ones are left out."""
         items = []
         try:
             stored = self._read()
@@ -346,11 +346,11 @@ class Pending:
                 info = AnimeInfo.from_dict(raw.get("info"))
             except (ValueError, TypeError, AttributeError):
                 continue
-            if info and info.anime_id is not None:
+            if info is None or info.anime_id is not None:
                 items.append((raw["path"], info))
         return items
 
-    def add(self, path: str, info: AnimeInfo) -> None:
+    def add(self, path: str, info: AnimeInfo | None) -> None:
         """Queue an update; the same one twice is kept once. A failed write raises, as the update would be lost."""
         item = json.loads(json.dumps(self._item(path, info)))
         with self._locked():
@@ -358,7 +358,7 @@ class Pending:
             if item not in items:
                 self._write([*items, item])
 
-    def remove(self, path: str, info: AnimeInfo) -> None:
+    def remove(self, path: str, info: AnimeInfo | None) -> None:
         """Forget a queued update once it is done; a failed write only means it is tried again."""
         item = json.loads(json.dumps(self._item(path, info)))
         with self._locked():
