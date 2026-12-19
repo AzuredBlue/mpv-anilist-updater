@@ -10,6 +10,7 @@ local state = {
     generation = 0, -- bumped per file, so late responses for a previous file are dropped
     corrected = nil, -- the info of the last correction, which goes before responses to requests made earlier
     tracked = false, -- whether the current file is updated automatically
+    skipped = nil, -- the response that found no anime for it, so it isn't looked up again
     waiting = {}, -- callbacks for the detection in flight
     fetching = false,
 }
@@ -42,8 +43,8 @@ end
 -- Detect the anime once; everyone who asks meanwhile shares the same request.
 -- callback(info, response) gets a nil info when detection failed.
 local function ensure_info(callback)
-    if state.info then
-        return callback and callback(state.info)
+    if state.info or state.skipped then
+        return callback and callback(state.info, state.skipped)
     end
     table.insert(state.waiting, callback or function() end)
     if state.fetching then
@@ -58,6 +59,7 @@ local function ensure_info(callback)
         end
         state.fetching = false
         state.info = state.corrected or (response.ok and response.info or nil)
+        state.skipped = response.kind == "skip" and response or nil
         if state.info then
             local detected = (state.info.anime_name or "?") .. " #" .. (state.info.episode or "?")
             msg.info("Detected anime: " .. detected)
@@ -79,6 +81,8 @@ end
 local function update_anilist(manual)
     if not (state.info or mp.get_property("path")) then
         return mp.osd_message("No file is currently playing.", 3)
+    elseif state.skipped and not state.info then
+        return notify(state.skipped, manual)
     elseif manual then
         osd("Updating AniList...", 2)
     end
@@ -160,7 +164,7 @@ end)
 mp.register_event("file-loaded", function()
     progress_timer:kill()
     state.generation = state.generation + 1
-    state.info, state.corrected, state.waiting = nil, nil, {}
+    state.info, state.corrected, state.skipped, state.waiting = nil, nil, nil, {}
     state.fetching, state.tracked = false, false
 
     if not backend.is_ani_cli() then
