@@ -132,6 +132,32 @@ def test_http_errors_are_retryable_when_waiting_may_fix_them(monkeypatch, code, 
     assert (caught.value.status, caught.value.retryable) == (code, retryable)
 
 
+class CutOff(io.BytesIO):
+    def read(self, *_):
+        raise http.client.IncompleteRead(b"")
+
+
+@pytest.mark.parametrize("body", [CutOff(), io.BytesIO(b'{"errors": [{"message": null}]}'), io.BytesIO(b"[]")])
+@pytest.mark.parametrize("code", [429, 502])
+def test_an_unreadable_error_page_is_still_retryable(monkeypatch, code, body):
+    with pytest.raises(AniListError, match="reason") as caught:
+        post(monkeypatch, urllib.error.HTTPError("url", code, "reason", {}, body))
+    assert (caught.value.status, caught.value.retryable) == (code, True)
+
+
+@pytest.mark.parametrize("body", [b"null", b"[]", b'"x"', b"{}", b'{"data": null}', b'{"data": {"Media": null}}'])
+def test_a_response_without_the_data_asked_for_is_retryable(monkeypatch, body):
+    with pytest.raises(AniListError, match="unreadable") as caught:
+        post(monkeypatch, body)
+    assert caught.value.retryable
+
+
+def test_a_server_error_inside_a_200_is_retryable(monkeypatch):
+    with pytest.raises(AniListError, match="Internal Server Error") as caught:
+        post(monkeypatch, b'{"errors": [{"message": "Internal Server Error", "status": 500}], "data": null}')
+    assert (caught.value.status, caught.value.retryable) == (500, True)
+
+
 @pytest.mark.parametrize("error", [OSError("no route"), http.client.IncompleteRead(b"")])
 def test_connection_failures_are_retryable(monkeypatch, error):
     with pytest.raises(AniListError) as caught:

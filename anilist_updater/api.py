@@ -107,13 +107,22 @@ def media_title(media: dict[str, Any]) -> str | None:
 
 
 def _error_message(error: "urllib.error.HTTPError") -> str:
+    import http.client  # ruff: ignore[import-outside-top-level]
+
     try:
         message = json.load(error)["errors"][0]["message"]
-    except (ValueError, KeyError, IndexError, TypeError):
-        message = str(error.reason)
+    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
+        message = None
+    message = message or str(error.reason)
     if error.code == 429:
         message += f" (retry in {error.headers.get('Retry-After', '?')}s)"
     return message
+
+
+def _refusal(message: str, status: int | None) -> AniListError:
+    if message == "Invalid token":
+        return AniListError(message, 401)
+    return AniListError(message, status, retryable=status in {403, 429} or (status or 0) >= 500)
 
 
 class AniListClient:
@@ -157,20 +166,19 @@ class AniListClient:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # ruff: ignore[suspicious-url-open-usage]
                 payload = json.load(response)
         except urllib.error.HTTPError as e:
-            message = _error_message(e)
-            if message == "Invalid token":
-                raise AniListError(message, 401) from e
-            raise AniListError(message, e.code, retryable=e.code in {403, 429} or e.code >= 500) from e
+            raise _refusal(_error_message(e), e.code) from e
         except (OSError, http.client.HTTPException) as e:
             raise AniListError(f"Couldn't reach AniList: {e}", retryable=True) from e
         except ValueError as e:
             raise AniListError("AniList sent an unreadable response.", retryable=True) from e
 
+        payload = payload if isinstance(payload, dict) else {}
         if errors := payload.get("errors"):
-            raise AniListError(errors[0].get("message", "Unknown error"))
-        if "data" not in payload:
+            raise _refusal(errors[0].get("message", "Unknown error"), errors[0].get("status"))
+        data = payload.get("data")
+        if not data or None in data.values():
             raise AniListError("AniList sent an unreadable response.", retryable=True)
-        return payload["data"]
+        return data
 
     def prefetch(self, searches: list[tuple[str, int | None]], formats: list[str]) -> None:
         """Run the searches not made yet in one request, for `search` and `related` to answer from.
