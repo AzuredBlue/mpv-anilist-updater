@@ -128,10 +128,16 @@ local function open_folder()
     open(path:match("(.+)[/\\]") or mp.get_property("working-directory"), true)
 end
 
+-- The last frame starts just before 100%, so that is never reached
+local threshold = config.options.UPDATE_PERCENTAGE
+if threshold > 99 and threshold <= 100 then
+    threshold = 99
+end
+
 -- Update once the video is far enough along. percent-pos doesn't move while paused.
 local function update_if_watched()
     local percent = mp.get_property_number("percent-pos")
-    if percent and percent >= config.options.UPDATE_PERCENTAGE then
+    if percent and percent >= threshold then
         progress_timer:kill()
         update_anilist(false)
     end
