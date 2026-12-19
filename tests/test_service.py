@@ -4,6 +4,7 @@ from dataclasses import replace
 import pytest
 from fakes import FakeClient, media
 
+from anilist_updater import cache as cache_module
 from anilist_updater import cli
 from anilist_updater.api import AniListClient
 from anilist_updater.cache import Cache, Pending
@@ -437,6 +438,40 @@ def test_an_unexpected_failure_keeps_the_item_and_does_not_block_the_rest(offlin
     assert service.update(PATH, episode(5, anime_id=2, name="Other")) is not None
 
 
+class Shared(RecordingClient):
+    """Two runs on one AniList account; `between` runs once after an entry is read and before it is saved."""
+
+    entry = None
+    between = None
+
+    def media_by_id(self, anime_id):
+        read = media(anime_id, 12, entry=dict(self.entry))
+        between, self.between = self.between, None
+        if between:
+            between()
+        return read
+
+    def save_entry(self, anime_id, status=None, progress=None, score=None):
+        self.entry.update(status=status, progress=progress)
+        return dict(self.entry)
+
+
+def test_an_update_during_another_runs_drain_does_not_lower_the_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_module, "LOCK_WAIT", 0.1)
+    draining, updating = Shared(), Shared()
+    draining.entry = updating.entry = {"status": "CURRENT", "progress": 4}
+    service, other = make(tmp_path, draining), make(tmp_path, updating)
+    service.pending.add(PATH, episode(5))
+
+    draining.between = lambda: other.update(PATH, episode(6))
+    service.drain()
+    assert draining.entry["progress"] == 5
+
+    other.drain()
+    assert draining.entry["progress"] == 6
+    assert not (tmp_path / "queue.json").exists()
+
+
 def test_a_missing_token_keeps_the_queue(offline):
     client, service, queue = offline
     service.update(PATH, episode(5))
@@ -472,7 +507,7 @@ def test_an_episode_watched_with_an_expired_token_is_queued_and_says_so(tmp_path
     client.down = True
     service = queue_make(tmp_path, client)
     for number in (5, 6):
-        with pytest.raises(AniListError, match=r"will be sent later\. Invalid token"):
+        with pytest.raises(AniListError, match=rf'^"Show 1" episode {number} will be sent later\. Invalid token$'):
             service.update(PATH, episode(number))
     client.down = False
     service.drain()

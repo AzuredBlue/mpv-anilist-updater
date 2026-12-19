@@ -316,8 +316,12 @@ class Pending:
         raw = _read_json(self._path, list, replacing=replacing)
         return [item for item in raw if isinstance(item, dict) and isinstance(item.get("path"), str)]
 
-    def _locked(self) -> AbstractContextManager[None]:
+    def _locked(self) -> AbstractContextManager[bool]:
         return _locked(self._path.with_suffix(".lock"))
+
+    def sending(self) -> AbstractContextManager[bool]:
+        """Held by the one run that sends the queue; False when another has it, so their saves don't cross."""
+        return _locked(self._path.with_name("sending.lock"))
 
     def _write(self, items: list[dict[str, Any]]) -> None:
         if items:

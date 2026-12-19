@@ -121,20 +121,27 @@ class Service:
         Returns:
             Drained: How many updates were sent and dropped, and whether AniList made it stop.
         """
+
+        def wanted() -> list[tuple[str, AnimeInfo]]:
+            return [(path, info) for path, info in self.pending.items() if anime_id in {None, info.anime_id}]
+
+        if not wanted():
+            return Drained()
         sent = dropped = 0
         seen = {} if seen is None else seen
         waiting = None
-        for path, queued in self.pending.items():
-            if anime_id is not None and queued.anime_id != anime_id:
-                continue
-            result = self._send(path, queued, seen)
-            if isinstance(result, AniListError):
-                waiting = result
-                break
-            sent += result == "sent"
-            dropped += result == "dropped"
-            if result != "failed":
-                self.pending.remove(path, queued)
+        with self.pending.sending() as alone:
+            if not alone:
+                return Drained(waiting=AniListError("Another mpv is sending the queue.", retryable=True))
+            for path, queued in wanted():
+                result = self._send(path, queued, seen)
+                if isinstance(result, AniListError):
+                    waiting = result
+                    break
+                sent += result == "sent"
+                dropped += result == "dropped"
+                if result != "failed":
+                    self.pending.remove(path, queued)
         self.cache.save()
         return Drained(sent, dropped, waiting)
 
@@ -198,7 +205,7 @@ class Service:
             if info.anime_id is not None:
                 first = self.drain(seen, info.anime_id)
             if first.waiting:
-                return self._queue(path, info, first.waiting)
+                raise first.waiting
             before, saves, updated = self._apply(path, info, seen)
         except AniListError as e:
             if not (e.retryable or e.status in AUTH_ERRORS):
