@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sys
 from typing import Any
 
@@ -77,7 +78,9 @@ def main() -> None:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
 
     try:
-        request = json.loads(sys.argv[1] if len(sys.argv) > 1 else sys.stdin.buffer.read())
+        # A path that isn't UTF-8 couldn't be written to the response or the cache
+        argument = os.fsencode(sys.argv[1]).decode("utf-8", "replace") if len(sys.argv) > 1 else None
+        request = json.loads(sys.stdin.buffer.read() if argument is None else argument)
     except ValueError:
         response = _failure("error", "Invalid request.")
     else:
