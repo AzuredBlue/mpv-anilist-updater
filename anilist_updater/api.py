@@ -181,6 +181,15 @@ class AniListClient:
             raise AniListError("AniList sent an unreadable response.", retryable=True)
         return data
 
+    def require_token(self) -> None:
+        """Raise an `AniListError` if there is no token, as the user's list can't be read or changed without one.
+
+        Raises:
+            AniListError: If there is no token.
+        """
+        if not self._token:
+            raise AniListError("No AniList token found. Put it in anilistToken.txt.", 401)
+
     def prefetch(self, searches: list[tuple[str, int | None]], formats: list[str]) -> None:
         """Run the searches not made yet in one request, for `search` and `related` to answer from.
 
@@ -291,12 +300,8 @@ class AniListClient:
 
         Returns:
             dict[str, Any]: The saved entry's `status` and `progress`.
-
-        Raises:
-            AniListError: If there is no token, or the request fails.
         """
-        if not self._token:
-            raise AniListError("No AniList token found. Put it in anilistToken.txt.", 401)
+        self.require_token()
         variables = {"mediaId": anime_id, "status": status, "progress": progress, "score": score}
         variables = {k: v for k, v in variables.items() if v is not None}
         return self._post(_SAVE_ENTRY, variables)["SaveMediaListEntry"]

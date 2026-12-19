@@ -19,11 +19,11 @@ AUTH_ERRORS = {401}
 
 @dataclass(frozen=True, slots=True)
 class Drained:
-    """What a drain did: updates sent, updates given up on, and whether AniList asked it to wait."""
+    """What a drain did: updates sent, updates given up on, and the error that made it stop, if any."""
 
     sent: int = 0
     dropped: int = 0
-    waiting: bool = False
+    waiting: AniListError | None = None
 
     def __add__(self, other: "Drained") -> "Drained":
         """Both drains' counts; it is waiting if the later one is."""
@@ -62,6 +62,7 @@ class Service:
         Returns:
             tuple[AnimeInfo, list[Save], AnimeInfo]: The entry before, the saves made and the entry after.
         """
+        self.client.require_token()
         if known := seen.get(info.anime_id):
             info = replace(
                 info,
@@ -87,8 +88,8 @@ class Service:
         entry = self.cache.get(path, info.guessed_name)
         return (entry and entry.corrected and entry.info_for(info.absolute_episode)) or info
 
-    def _send(self, path: str, queued: AnimeInfo, seen: dict[int, AnimeInfo]) -> str:
-        """Try one queued update: "sent", "dropped" (can't be done, ever), "waiting" or "failed" (kept)."""
+    def _send(self, path: str, queued: AnimeInfo, seen: dict[int, AnimeInfo]) -> str | AniListError:
+        """Try one queued update: "sent", "dropped" (can't be done, ever), "failed" (kept) or why to wait."""
         try:
             info, _, updated = self._apply(path, self._mapped(path, queued), seen)
         except SkipUpdate as e:
@@ -97,7 +98,7 @@ class Service:
         except AniListError as e:
             if e.retryable or e.status in AUTH_ERRORS:
                 log.info("Queued updates wait, AniList says: %s", e)
-                return "waiting"
+                return e
             log.warning("Dropped queued update (%s): %s", queued.anime_name, e)
             return "dropped"
         except Exception:
@@ -122,26 +123,28 @@ class Service:
         """
         sent = dropped = 0
         seen = {} if seen is None else seen
-        waiting = False
+        waiting = None
         for path, queued in self.pending.items():
             if anime_id is not None and queued.anime_id != anime_id:
                 continue
             result = self._send(path, queued, seen)
+            if isinstance(result, AniListError):
+                waiting = result
+                break
             sent += result == "sent"
             dropped += result == "dropped"
-            if result == "waiting":
-                waiting = True
-                break
             if result != "failed":
                 self.pending.remove(path, queued)
         self.cache.save()
         return Drained(sent, dropped, waiting)
 
-    def _queue(self, path: str, info: AnimeInfo, reason: object) -> Outcome:
+    def _queue(self, path: str, info: AnimeInfo, reason: AniListError) -> Outcome:
         self.pending.add(path, info)
         name = info.anime_name or info.guessed_name
-        log.info("Queued update: %s", reason)
-        return Outcome(info, f'AniList is unreachable, "{name}" episode {info.episode} will be sent later.')
+        message = f'"{name}" episode {info.episode} will be sent later. {reason}'
+        if reason.status in AUTH_ERRORS:  # for the user to fix, so shown as an error
+            raise AniListError(message, reason.status) from reason
+        return Outcome(info, message)
 
     def info(self, path: str) -> Outcome:
         """Detect the anime and episode for a file, from the cache when it knows the directory.
@@ -181,12 +184,12 @@ class Service:
     def update(self, path: str, info: AnimeInfo) -> Outcome:
         """Record the info's episode on AniList according to the user's options.
 
-        If AniList can't be reached the update is queued instead. Queued episodes of the same anime go first,
-        so they don't land behind this one; the other queued ones are sent once it has worked, or been skipped
-        after AniList answered.
+        If AniList can't be reached, or has no valid token, the update is queued instead. Queued episodes of the
+        same anime go first, so they don't land behind this one; the other queued ones are sent once it has
+        worked, or been skipped after AniList answered.
 
         Raises:
-            AniListError: If AniList refuses the update, for a reason waiting won't fix.
+            AniListError: If AniList refuses the update, for a reason waiting won't fix, or the token is at fault.
             SkipUpdate: If the episode shouldn't be recorded.
         """
         seen, first = {}, Drained()
@@ -195,10 +198,10 @@ class Service:
             if info.anime_id is not None:
                 first = self.drain(seen, info.anime_id)
             if first.waiting:
-                return self._queue(path, info, "AniList is still unreachable")
+                return self._queue(path, info, first.waiting)
             before, saves, updated = self._apply(path, info, seen)
         except AniListError as e:
-            if not e.retryable:
+            if not (e.retryable or e.status in AUTH_ERRORS):
                 raise
             return self._queue(path, info, e)
         except SkipUpdate:

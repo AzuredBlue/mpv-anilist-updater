@@ -446,6 +446,39 @@ def test_a_missing_token_keeps_the_queue(offline):
     assert queue.exists()
 
 
+def without_token(monkeypatch):
+    """The real client with no token: AniList answers, but without the user's list."""
+    client = AniListClient(None)
+    monkeypatch.setattr(client, "_post", lambda *_: {"Media": media(1, 12)})
+    return client
+
+
+def test_the_queue_waits_for_a_token(tmp_path, monkeypatch):
+    service = make(tmp_path, without_token(monkeypatch))
+    service.pending.add(PATH, episode(5))
+    assert service.drain().dropped == 0
+    assert len(service.pending.items()) == 1
+
+
+def test_an_episode_watched_without_a_token_is_queued_and_says_so(tmp_path, monkeypatch):
+    service = make(tmp_path, without_token(monkeypatch))
+    with pytest.raises(AniListError, match=r"episode 5 will be sent later\. No AniList token found"):
+        service.update(PATH, episode(5))
+    assert len(service.pending.items()) == 1
+
+
+def test_an_episode_watched_with_an_expired_token_is_queued_and_says_so(tmp_path):
+    client = Flaky(AniListError("Invalid token", 401), by_id={1: media(1, 12, entry=ENTRY)})
+    client.down = True
+    service = queue_make(tmp_path, client)
+    for number in (5, 6):
+        with pytest.raises(AniListError, match=r"will be sent later\. Invalid token"):
+            service.update(PATH, episode(number))
+    client.down = False
+    service.drain()
+    assert client.saves == [(1, Status.CURRENT, 5), (1, Status.CURRENT, 6)]
+
+
 def test_correction_made_after_the_outage_redirects_the_queued_episode(offline):
     client, service, _ = offline
     service.update(PATH, episode(5))

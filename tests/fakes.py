@@ -42,6 +42,9 @@ class FakeClient:
     def __init__(self, user=(), everything=(), by_id=None):
         self.user, self.everything, self.by_id = list(user), list(everything), by_id or {}
 
+    def require_token(self):
+        pass
+
     def prefetch(self, searches, formats):
         pass
 
