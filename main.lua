@@ -127,14 +127,23 @@ local function open_folder()
 end
 
 -- Update once the video is far enough along. percent-pos doesn't move while paused.
-progress_timer = mp.add_periodic_timer(1, function()
+local function update_if_watched()
     local percent = mp.get_property_number("percent-pos")
     if percent and percent >= config.options.UPDATE_PERCENTAGE then
         progress_timer:kill()
         update_anilist(false)
     end
-end)
+end
+
+progress_timer = mp.add_periodic_timer(1, update_if_watched)
 progress_timer:kill()
+
+-- For what was watched since the last tick
+mp.add_hook("on_unload", 50, function()
+    if progress_timer:is_enabled() then
+        update_if_watched()
+    end
+end)
 
 mp.register_event("file-loaded", function()
     progress_timer:kill()
