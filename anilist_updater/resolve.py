@@ -41,6 +41,8 @@ MAX_DROPPED_WORDS = 3
 MIN_WORDS_IN_OTHER_NAME = 3  # an other name found by its words alone needs this many, to be no coincidence
 MIN_TAIL_LETTERS = 10  # a title without its first words is searched only when it keeps this many letters
 ARTICLES = {"the", "a", "an"}
+# Words of a title that tell a show's shorts from the show
+_SHORTS_WORDS = re.compile(r"\b(?:omake|shorts|mini anime)\b", re.IGNORECASE)
 MIN_SUBTITLE_WORDS = 3  # a title without its first word is searched only when it keeps this many
 SEASON_FORMATS = MAIN_FORMATS | {"TV_SHORT"}
 # Shorter than this is a short, not a main season.
@@ -105,6 +107,12 @@ def _has_phrase(media: Media, text: str) -> bool:
         if any(tokens[i : i + len(words)] == words for i in range(len(tokens) - len(words) + 1)):
             return True
     return False
+
+
+def _only_shorts(pool: list[Media], title: str) -> list[Media]:
+    """The entries that also carry the title's "Omake Shorts", so that a show's shorts never count as the show."""
+    words = _SHORTS_WORDS.findall(title)
+    return [m for m in pool if all(_has_phrase(m, word) for word in words)]
 
 
 def _choose(
@@ -594,7 +602,7 @@ def _closest(client: AniListClient, file: FileInfo, formats: list[str]) -> FileI
             m
             for text in parts[start : start + 3]
             for pool in client.search(text, file.year, formats)
-            for m in pool
+            for m in _only_shorts(pool, file.title)
         ]
         for media, (key, episode) in ((m, w) for m in found for w in wanted):
             if episode and episode > (media.get("episodes") or 0):
@@ -629,7 +637,7 @@ def _variants(client: AniListClient, file: FileInfo, formats: list[str], texts: 
     first = next((w for w in file.title.split() if w.casefold() not in ARTICLES), file.title)
     formats = _wider(formats, file)
     for text in texts:
-        user_list, everything = client.search(text, file.year, formats)
+        user_list, everything = (_only_shorts(p, file.title) for p in client.search(text, file.year, formats))
         other_name = text == file.alt_title
         # A tail of the title must be whole words of the entry's title, which must still carry the first word
         tail = text not in {file.title, file.alt_title, file.folder_title} and file.title.endswith(f" {text}")
