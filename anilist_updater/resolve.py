@@ -739,7 +739,8 @@ def _longer_match(results: list[Media], first: Media, file: FileInfo) -> Media |
         ]
         if len(matches) == 1:
             return matches[0]
-    series = SEASON_FORMATS if first["format"] not in SEASON_FORMATS else ()
+    one_off = first["format"] not in SEASON_FORMATS or first.get("episodes") == 1
+    series = SEASON_FORMATS if one_off else ()
     return next(
         (
             m
