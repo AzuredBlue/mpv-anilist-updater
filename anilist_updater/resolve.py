@@ -333,6 +333,7 @@ def _names_part(media: Media, title: str, number: int) -> bool:
     return any(fold_title(name).startswith(fold_title(title)) and part.search(name) for name in _all_names(media))
 
 
+_ORDINALS = {*_SPELLED[1:], "2nd", "3rd", *(f"{n}th" for n in range(4, 11))}
 _MARKER = re.compile(r"season|part|cour|stage|the|\d+(?:st|nd|rd|th)?|[ivx]+")
 
 
@@ -357,7 +358,9 @@ def _listed_seasons(series: list[Media]) -> list[list[Media]]:
     for i, media in enumerate(series):
         common = _common(words[i - 1 : i + 1]) if i else 0
         rest = words[i][common:]
+        # "act II: Second Season" is the season after "act II"
         named_on = any(not _MARKER.fullmatch(w) for w in words[i][shared:common])
+        named_on = named_on and not (rest[1:2] == ["season"] and rest[0] in _ORDINALS)
         if i and rest and (named_on or rest[0] in {"part", "cour"}):
             seasons[-1].append(media)
         else:
