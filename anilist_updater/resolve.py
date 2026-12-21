@@ -32,6 +32,7 @@ _FORMAT_WORDS = re.compile(
     r"\b(?:(?:the\s+)?movie|gekijouban|ova|oad|oav|ona|specials?|tv)\b|\((?:19|20)\d\d\)", re.IGNORECASE
 )
 SIMILAR = 0.85  # two titles spelled at least this alike are the same one
+SIMILAR_SEASON = 0.8  # and so are two a little less alike, when the entry also names the file's season
 MIN_PREFIX = 8  # a title this long may be only the start of AniList's
 TV_FORMATS = {"TV", "TV_SHORT"}
 EXACT = 3  # the score of an entry titled exactly like the search
@@ -316,15 +317,19 @@ _SPELLED = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "
 _ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
 
 
-def _names_season(media: Media, title: str, number: int) -> bool:
-    """Whether the entry is named as that season of the title ("Show 2nd Season", "Show II"), not "Show Part 2"."""
+def _season_bases(media: Media, number: int) -> list[str]:
+    """The entry's names without that season ("Show" for "Show 2nd Season" or "Show II"), of those that name it."""
     ordinals = "|".join([rf"{number}(?:st|nd|rd|th)", *_SPELLED[number - 1 : number]])
     ends = "|".join([str(number), *_ROMAN[number - 1 : number]])
     season = re.compile(
         rf"\b(?:(?:{ordinals}) (?:Season|Stage)|Season {number}|S{number})\b|\s(?:{ends})\s*$", re.IGNORECASE
     )
-    wanted = fold_title(title)
-    return any(fold_title(season.sub("", name)) == wanted for name in _all_names(media) if season.search(name))
+    return [season.sub("", name) for name in _all_names(media) if season.search(name)]
+
+
+def _names_season(media: Media, title: str, number: int) -> bool:
+    """Whether the entry is named as that season of the title ("Show 2nd Season", "Show II"), not "Show Part 2"."""
+    return any(fold_title(base) == fold_title(title) for base in _season_bases(media, number))
 
 
 def _names_part(media: Media, title: str, number: int) -> bool:
@@ -583,6 +588,23 @@ def _similarity(wanted: tuple[str, list[str]], name: str) -> float:
     return SequenceMatcher(None, text, other).ratio()
 
 
+def _spelled_as_season(media: Media, file: FileInfo) -> str | None:
+    """The title of an entry that is the file's season, spelled almost like the file's ("P-chan" is "Pii-chan")."""
+    number = file.season or 0
+    if number <= 1 or file.part or file.episode > (media.get("episodes") or file.episode):
+        return None
+    bases = (" ".join(base.split()).rstrip(" :-") for base in _season_bases(media, number))
+    return next(
+        (
+            base
+            for base in bases
+            if _similarity(_key(file.title), base) >= SIMILAR_SEASON
+            and _similarity(_key(file.query), f"{base} Season {number}") > SIMILAR
+        ),
+        None,
+    )
+
+
 def _closest(client: AniListClient, file: FileInfo, formats: list[str]) -> FileInfo | None:
     """The file under the AniList title spelled almost like its own, among the results for parts of the title.
 
@@ -599,6 +621,7 @@ def _closest(client: AniListClient, file: FileInfo, formats: list[str]) -> FileI
         wanted.append((_key(" ".join(words[:-1])), int(words[-1])))
     formats = _wider(formats, file)
     best: tuple[tuple[float, bool], str, int | None] = ((SIMILAR, True), "", None)
+    seasons: dict[int, str] = {}
     for start in range(0, len(parts), 3):
         client.prefetch([(text, file.year) for text in parts[start : start + 3]], formats)
         found = [
@@ -614,7 +637,11 @@ def _closest(client: AniListClient, file: FileInfo, formats: list[str]) -> FileI
                 # Of two spelled as alike, the one of the file's format
                 if (score := (_similarity(key, name), media["format"] == file.media_format)) > best[0]:
                     best = (score, name, episode)
+            if base := _spelled_as_season(media, file):
+                seasons[media["id"]] = base
     _, name, episode = best
+    if not name and len(seasons) == 1:
+        name = next(iter(seasons.values()))
     if not name or name == file.title:
         return None
     log.info("Closest AniList title to %r: %r", file.title, name)
