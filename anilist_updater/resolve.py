@@ -370,7 +370,10 @@ def _nth_season(
         graph = _Graph(pool, _fetcher(client))
         named = next((m for m in pool if _score(m, file.title) == EXACT and _depth(m, graph) > 1), None)
         if named and file.episode <= (named.get("episodes") or file.episode):
-            return None if found else _to_info(named, file.episode, file)
+            # "The Prince of Tennis II" goes on into other entries, so it is no S05; "One Piece" holds all its seasons
+            earlier = not found and _depth(named, graph) < number
+            if not (earlier and len(main_series(pool, None, _fetcher(client), named) or []) > 1):
+                return None if found else _to_info(named, file.episode, file)
         # Counted from the first season named like the title, whichever one the search ranks first
         seasons = main_series(pool, file.title, _fetcher(client)) or []
         listed = _listed_seasons(seasons)
