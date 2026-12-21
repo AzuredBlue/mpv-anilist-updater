@@ -530,7 +530,15 @@ def _tail_season(client: AniListClient, file: FileInfo, formats: list[str]) -> A
 
 def _respelled(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
     """Resolve again under the spelling AniList uses, for a title nothing else found."""
-    spelled = [replace(file, title=title) for title in ([] if "'" in file.title else _spellings(file.title))]
+    spellings = [] if "'" in file.title else _spellings(file.title)
+    # "Tennis II" is AniList's own spelling: "Tenni's II" would only be respelled back to it, forever
+    if spellings and any(
+        file.title in _all_names(m)
+        for pool in client.search(file.title, file.year, _wider(formats, file))
+        for m in pool
+    ):
+        spellings = []
+    spelled = [replace(file, title=title) for title in spellings]
     if closest := _closest(client, file, formats):
         spelled.append(closest)
     for respelled in spelled:
