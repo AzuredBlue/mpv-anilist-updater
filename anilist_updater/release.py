@@ -658,7 +658,8 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
     elif match := _SEASON_CJK.search(region):
         segment.season = segment.season if segment.season is not None else _cjk_season(match)
         stops["season"] = match.start()
-    elif match := _SEASON_ROMAN.search(region):
+    # "Show II S05E09": a numeral that isn't the marker's season is the title's
+    elif (match := _SEASON_ROMAN.search(region)) and segment.season in {None, ROMAN[match["roman"]]}:
         segment.season = segment.season if segment.season is not None else ROMAN[match["roman"]]
         stops["season"] = roman_at = match.start()
     part_at = None
