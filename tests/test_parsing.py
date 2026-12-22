@@ -96,6 +96,19 @@ def test_filename_without_an_episode_is_unnumbered():
     assert not parse_path("[Foobar] Sample Show - 01 [BD 1080p].mkv").unnumbered
 
 
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [
+        ("[Foobar] Sample Show SAC_2045 [BD 1080p].mkv", "Sample Show SAC 2045"),
+        ("[Foobar] Sample Show SAC_2045 - Lasting War [69DF4071].mkv", "Sample Show SAC 2045 Lasting War"),
+        ("[Foobar] Space Show 2202 [BD 1080p].mkv", "Space Show 2202"),
+    ],
+)
+def test_year_in_the_title_is_not_the_episode(name, title):
+    info = parse_path(name)
+    assert (info.title, info.unnumbered) == (title, True)
+
+
 @pytest.mark.parametrize("folder", ["Series", "TV", "Anime", "Episodes", "Video", "Videos"])
 def test_generic_folder_is_not_the_title(folder):
     """ "SNAFU S01+OVA …-EMBER/Series/S01E07-…" took "Series" as the show."""

@@ -302,7 +302,7 @@ _SCENE_GROUP = re.compile(r"[A-Za-z][\w-]*")
 # The right side of "WEB-DL", "Dual-Audio", "MSubs-Group" and the like is no group
 _NOT_A_GROUP = re.compile(r"DL|Rip|Audio|Subs?|bits?|AC-?3|JOC|Dual|Multi|Raws?", re.IGNORECASE)
 _RESOLUTIONS = frozenset({360, 480, 540, 576, 720, 1080, 1440, 2160})
-_MAX_YEAR_LIKE = (1950, 2039)
+_MAX_YEAR_LIKE = (1950, 2299)  # "SAC_2045", "Yamato 2202"
 
 
 @dataclass(frozen=True, slots=True)
@@ -811,7 +811,9 @@ def _fall_back(segment: _Segment, text: str, region: str, format_match: re.Match
         segment.episode = episode
     elif (match := _AFTER_GAP.search(text)) and (episode := _bare_episode(match)) is not None:
         segment.episode, end = episode, match.start()
-    elif (match := _TITLE_NUMBER_DASH.search(region)) and not _NUMBERED_WORD.search(region[: match.start()]):
+    elif (match := _TITLE_NUMBER_DASH.search(region)) and not (
+        _NUMBERED_WORD.search(region[: match.start()]) or _year_like(int(match["ep"]))
+    ):
         segment.episode, end = int(match["ep"]), match.start()
     elif match := _LEADING_EPISODE.match(region) or _LONE_NUMBER.fullmatch(region.replace(_GAP, " ").strip()):
         # The name starts with the episode, so it has no title of its own
