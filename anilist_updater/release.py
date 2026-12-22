@@ -617,6 +617,7 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
         or any(
             _EXTRA.search(group) or _EXTRA_GROUP.fullmatch(group.strip()) or _EXTRA_GROUP_WORD.search(group)
             for group in groups
+            if not _CRC.fullmatch(group.strip())  # "[ED075920]" is no ending
         )
     )
     if marker:

@@ -75,6 +75,7 @@ def test_indexed_season_folder_in_a_series_pack():
         ("Show Season 2.5 - 03.mkv", "Show Season 2 5", 3),
         ("Show - 01 (OP & ED added).mkv", "Show", 1),
         ("Show - 07 [5.1].mkv", "Show", 7),
+        ("[Foobar] Show - 05 [1080p][ED075920].mkv", "Show", 5),
     ],
 )
 def test_release_titles_and_episode_markers(name, query, episode):
