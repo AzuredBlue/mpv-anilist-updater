@@ -256,7 +256,7 @@ class Service:
 
         current_episode = info.episode or info.absolute_episode
         episode = max(1, correction.episode or current_episode)
-        if correction.episode and info.total_episodes and episode > info.total_episodes:
+        if (correction.episode or id_changed) and info.total_episodes and episode > info.total_episodes:
             raise SkipUpdate(f"Episode {episode} is past the last of {info.total_episodes}.")
         episode_changed = episode != current_episode
         if episode_changed:

@@ -675,3 +675,13 @@ def test_a_stale_cache_hit_that_cannot_be_refreshed_is_still_detected(tmp_path):
     assert (info.anime_id, info.episode) == (1, 5)
     assert client.requests == 1  # the refresh; nothing was sent after it failed
     assert service.pending.items()
+
+
+@pytest.mark.parametrize("correction", [Correction(2), Correction(1, episode=13)])
+def test_a_correction_past_the_last_episode_is_refused(tmp_path, correction):
+    entry = {"status": "CURRENT", "progress": 1}
+    client = RecordingClient(by_id={2: media(2, 12, entry=entry)})
+    service = make(tmp_path, client)
+    with pytest.raises(SkipUpdate, match="past the last of 12"):
+        service.correct(PATH, episode(13), correction)
+    assert service.cache.get(PATH, "Show") is None

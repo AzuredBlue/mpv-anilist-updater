@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from anilist_updater import cache as cache_module
-from anilist_updater.cache import CORRECTED_TTL, LOCK_STALE, Cache, Pending, _key, _legacy_key
+from anilist_updater.cache import CORRECTED_TTL, LOCK_STALE, Cache, Pending, _key, _legacy_key, _title_key
 from anilist_updater.models import AnimeInfo, Options, Status
 
 PATH = "/anime/Show/Show - 13.mkv"
@@ -149,21 +149,6 @@ def test_shows_in_one_directory_keep_their_own_entries(tmp_path):
     reread = make(tmp_path)
     assert (reread.get(PATH, "Show").anime_id, reread.get(PATH, "Show").corrected) == (7, True)
     assert reread.get(PATH, "Other").anime_id == 8
-
-
-def test_an_entry_stored_by_directory_moves_to_its_title(tmp_path):
-    file = tmp_path / "cache.json"
-    first = make(tmp_path)
-    first.put(PATH, INFO)
-    first.save()
-    entry = json.loads(file.read_text(encoding="utf-8"))[_key(PATH, "Show")]
-    file.write_text(json.dumps({os.path.dirname(PATH): entry}), encoding="utf-8")
-
-    reread = make(tmp_path)
-    assert reread.get(PATH, "Other") is None
-    assert reread.get(PATH, "Show").offset == 12
-    reread.save()
-    assert list(json.loads(file.read_text(encoding="utf-8"))) == [_key(PATH, "Show")]
 
 
 def test_saving_keeps_entries_written_by_a_parallel_run(tmp_path):
@@ -376,3 +361,59 @@ def test_numbers_typed_as_text_are_read(tmp_path):
     file.write_text(json.dumps(saved), encoding="utf-8")
     info = make(tmp_path).get(PATH, "Show").info_for(13)
     assert (info.anime_id, info.episode) == (8, 2)
+
+
+@pytest.mark.parametrize("other", ["Show - OVA 01.mkv", "Show (2024) - 01.mkv", "Show!! - 01.mkv"])
+def test_another_anime_with_the_same_title_gets_its_own_entry(tmp_path, other):
+    cache = make(tmp_path)
+    cache.put(PATH, INFO, corrected=True)
+    other = f"/anime/Show/{other}"
+    assert cache.get(other, "Show") is None
+    cache.put(other, replace(INFO, anime_id=8))
+    assert (cache.get(PATH, "Show").anime_id, cache.get(other, "Show").anime_id) == (7, 8)
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_a_correction_shared_by_those_is_kept_for_each_of_them(tmp_path, corrected):
+    first = make(tmp_path)
+    first.put(PATH, INFO, corrected=corrected)
+    first.save()
+    file = tmp_path / "cache.json"
+    entry = json.loads(file.read_text(encoding="utf-8"))[_key(PATH, "Show")]
+    file.write_text(json.dumps({_title_key(PATH, "Show"): entry}), encoding="utf-8")
+
+    for path in (PATH, "/anime/Show/Show - OVA 01.mkv"):
+        cache = make(tmp_path)
+        assert bool(cache.get(path, "Show")) == corrected
+        cache.save()
+
+
+def test_a_long_series_without_an_episode_count_has_no_last_episode(tmp_path):
+    cache = make(tmp_path)
+    cache.put(PATH, replace(INFO, total_episodes=None, absolute_episode=1))
+    assert cache.get(PATH, "Show").info_for(1100).episode == 1100
+
+
+def test_extending_a_correction_does_not_undo_a_newer_one(tmp_path):
+    clock = Clock()
+    first = make(tmp_path, clock)
+    first.put(PATH, INFO, corrected=True)
+    first.save()
+    clock.now += CORRECTED_TTL * 0.75
+    watching, correcting = make(tmp_path, clock), make(tmp_path, clock)
+    watching.get(PATH, "Show")
+    correcting.put(PATH, replace(INFO, anime_id=8), corrected=True)
+    correcting.save()
+    watching.save()
+    assert make(tmp_path, clock).get(PATH, "Show").anime_id == 8
+
+
+def test_a_failed_write_leaves_no_temporary_file(tmp_path, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(json, "dump", refuse)
+    cache = make(tmp_path)
+    cache.put(PATH, INFO)
+    assert not cache.save()
+    assert list(tmp_path.iterdir()) == []
