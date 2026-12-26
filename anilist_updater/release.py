@@ -262,7 +262,7 @@ _FORMAT = re.compile(
 )
 # "- Special 3", "SP05", and "Title Special 1" or "Title SP4" when a number follows
 _SPECIAL = re.compile(
-    rf"(?:(?:^|-|{_GAP})\s*|(?<=\s)(?=Specials?\s?\d|Special\s+-\s|SP\d{{1,3}}(?!\d)))(?P<format>Specials?(?!\s+[A-Za-z])|(?i:SPE?)|EX)"
+    rf"(?:(?:^|-|{_GAP})\s*|(?<=\s)(?=Specials?\s?\d|Special\s+-\s|SP\d{{1,3}}(?!\d)))(?P<format>Specials?(?!\s+[A-Za-z])|(?i:SPE?)|EX(?!-[A-Za-z]))"
     r"(?:\s?(?P<n>\d{1,3})(?:v\d+)?(?:\s?[-~]\s?(?P<last>\d{1,3}))?)?(?!\w)"
 )
 
@@ -289,13 +289,14 @@ _SOURCE = re.compile(
     r"\b(?:UHD|Blu-?Ray|BDRip|BDRemux|BD|WEB-?DL|WEB-?Rip|WEB|HDTV|DVD(?:Rip)?|Remux|CAM)\b", re.IGNORECASE
 )
 _CODEC = re.compile(
-    r"\b(?:AAC|FLAC|Opus|AC-?3|DDP?\d?|DTS|TrueHD|PCM|MP3|Vorbis|AV1|VP9|Xvid|JOC)\b|\b\d\.\d\b", re.IGNORECASE
+    r"\b(?:AAC|FLAC|Opus(?!\s+COLORs)|AC-?3|DDP?\d?|DTS|TrueHD|PCM|MP3|Vorbis|AV1|VP9|Xvid|JOC)\b|\b\d\.\d\b",
+    re.IGNORECASE,
 )
 # Release notes in brackets; any other bracketed words are an alternative title: "(From the New World)"
 _TAG_WORDS = re.compile(
     r"Dual|Multi(?:ple)?|Audio|Subtitles?|Subs?|Japanese|END|Netflix|Eng(?:lish)?|Dub(?:bed|s)?|Batch|Weekly"
     r"|Uncensored|Remaster(?:ed)?|P\d+|Raws?"
-    r"|[HS]ardsub|MSubs?|OmeU|OmU|OV|DF|Synchro|VOSTFR|JPN|ENG|ESP|simple|CHT|CHS|BIG5|GB|Baha|MP4|MKV",
+    r"|(?:Hard|Soft)subs?|MSubs?|OmeU|OmU|OV|DF|Synchro|VOSTFR|JPN|ESP|simple|CHT|CHS|BIG5|GB|Baha|MP4|MKV",
     re.IGNORECASE,
 )
 _SCENE_GROUP = re.compile(r"[A-Za-z][\w-]*")
@@ -680,8 +681,10 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
         if match.start() < len(region):
             stops["format"] = match.start()
     # "Magic Should Be Special 2023 S02E04": a season's episode is no special, so the word is the title's
+    # and so is it in "Special 7 - 05", which has its episode elsewhere
     elif (match := _format_word(_SPECIAL.search(named_region), named_region)) and not (
-        marker and marker.season and not match["n"] and match.start() > start
+        (marker and marker.season and not match["n"] and match.start() > start)
+        or (marker and match["n"] and match["format"] == "Special" and match.start() <= start)
     ):
         segment.media_format = _format_of(match["format"])
         stops["format"] = match.start()

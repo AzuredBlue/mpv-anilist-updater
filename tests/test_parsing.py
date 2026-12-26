@@ -466,3 +466,17 @@ def test_season_zero_file_in_a_season_folder_is_skipped():
     """The S00 number is TVDB's order of all specials; "(S01) Free! …/Free! S00E01" matched another season's special."""
     with pytest.raises(ParseError, match="season 0"):
         parse_path("(S01) Free! Iwatobi Swim Club/Free! S00E01-E02 FrFr! 1 Makoto's Problem!.mkv")
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "episode"),
+    [
+        ("[SubsPlease] EX-ARM - 05 (1080p) [ABCD1234].mkv", "EX ARM", 5),
+        ("[HorribleSubs] Special 7 - 05 [1080p].mkv", "Special 7", 5),
+        ("[Foobar][Opus COLORs][03][1080p].mkv", "Opus COLORs", 3),
+        ("[Foobar][Softsub][Show Name][05].mkv", "Show Name", 5),
+    ],
+)
+def test_titles_that_look_like_a_format_or_a_tag(name, title, episode):
+    info = parse_path(name)
+    assert (info.title, info.episode, info.media_format) == (title, episode, None)
