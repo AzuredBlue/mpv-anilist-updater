@@ -1,4 +1,5 @@
 # Installs mpv-anilist-updater into mpv's scripts folder. Run it again to update.
+# ANILIST_UPDATER_ZIP: a URL or a local file, to try the installer on an unreleased version
 $ZipURL = if ($env:ANILIST_UPDATER_ZIP) { $env:ANILIST_UPDATER_ZIP } else { "https://github.com/AzuredBlue/mpv-anilist-updater/releases/latest/download/mpv-anilist-updater.zip" }
 $TokenURL = "https://anilist.co/api/v2/oauth/authorize?client_id=20740&response_type=token"
 $UserFiles = "anilistToken.txt", "cache.json", "queue.json", "anilistUpdater.conf"
@@ -140,7 +141,7 @@ function Install-MpvAnilistUpdater {
 		Write-Host "Installing into $Target"
 
 		if (!(Test-Python)) {
-			Write-Host "Warning: Python 3.11 or newer was not found as 'python'. The script needs it to run."
+			Write-Host "Warning: Python 3.11 or newer was not found as 'python' or 'py -3'. The script needs it to run."
 		}
 
 		if (Test-Path -LiteralPath (Join-Path $Target ".git")) {

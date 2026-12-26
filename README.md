@@ -98,7 +98,7 @@ The correction is remembered for the other files of that show in the folder.
 > [!IMPORTANT]
 > The config file is only generated after you run mpv at least once with the script installed. If the file is not created due to lack of write permissions, you can either run mpv as administrator once to generate it, or create the file manually in the appropriate directory.
 
-The file is created in your mpv `script-opts` directory (recommended). If that isn't possible, the script uses the `scripts` directory or your mpv config directory (e.g. `~/.config/mpv/` on Linux, `%APPDATA%/mpv/` on Windows), in that order. If the file exists in more than one of them, the first one is used.
+The file is created in your mpv `script-opts` directory (recommended). If that isn't possible, the script uses its own folder (`scripts/mpv-anilist-updater`) or your mpv config directory (e.g. `~/.config/mpv/` on Linux, `%APPDATA%/mpv/` on Windows), in that order. If the file exists in more than one of them, the first one is used.
 
 **You should edit this file to change any options.**
 
@@ -126,7 +126,7 @@ SHOW_DETECTED_ANIME=no
 
 #### Option Descriptions
 
-- **DIRECTORIES**: Comma or semicolon separated list of directories. If empty, the script works for every video. Example: `DIRECTORIES=D:/Torrents,D:/Anime`
+- **DIRECTORIES**: Comma or semicolon separated list of directories. If empty, the script works for every local video. Streams are only tracked when played by ani-cli. Example: `DIRECTORIES=D:/Torrents,D:/Anime`
   - Restricting directories only prevents the script from automatically updating AniList for files outside the specified directories. Manual actions using the keybinds (Ctrl+A, Ctrl+B, Ctrl+D, C) will still work for any file, regardless of its location. It also avoids useless API calls for videos that aren't anime.
 - **EXCLUDED_DIRECTORIES**: Comma or semicolon separated list of directories. Useful for ignoring paths inside directories from above. Example: `EXCLUDED_DIRECTORIES=D:/Torrents/Watched,D:/Anime/Planned`
 - **UPDATE_PERCENTAGE**: Number (0-100). The percentage of the video you need to watch before it updates AniList automatically. Default is `85`.
@@ -136,10 +136,10 @@ SHOW_DETECTED_ANIME=no
   - `SLIDING`: applies sliding expiration to all cache entries when they are read. Recommended with higher CACHE_REFRESH_RATE (more than a week for seasonals) values.
 - **SET_COMPLETED_TO_REWATCHING_ON_FIRST_EPISODE**: `yes`/`no`. If `yes`, when watching episode 1 of a completed anime, set it to rewatching and update progress. Default is `no`.
 - **UPDATE_PROGRESS_WHEN_REWATCHING**: `yes`/`no`. If `yes`, allow updating progress for anime set to rewatching. Default is `yes`.
-- **SET_TO_COMPLETED_AFTER_LAST_EPISODE_CURRENT**: `yes`/`no`. If `yes`, set to COMPLETED after last episode if status was CURRENT. **Default is `yes`.**
+- **SET_TO_COMPLETED_AFTER_LAST_EPISODE_CURRENT**: `yes`/`no`. If `yes`, set to COMPLETED after last episode if status was CURRENT, PLANNING or PAUSED, or the anime was just added. **Default is `yes`.**
 - **SET_TO_COMPLETED_AFTER_LAST_EPISODE_REWATCHING**: `yes`/`no`. If `yes`, set to COMPLETED after last episode if status was REPEATING (rewatching). Default is `yes`.
 - **ADD_ENTRY_IF_MISSING**: `yes`/`no`. If `yes`, automatically add anime to your list if it's not found in your list during search. Default is `no`. **⚠️ Warning: This can add incorrect anime to your list if the detection is inaccurate.**
-- **SILENT_MODE**: `yes`/`no`. If `yes`, won't show OSD messages. Default is `no`.
+- **SILENT_MODE**: `yes`/`no`. If `yes`, only errors and the correction menu show OSD messages. Default is `no`.
 - **SHOW_DETECTED_ANIME**: `yes`/`no`. If `yes`, shows the detected anime and episode when a file loads, so a wrong match can be corrected before the update. Hidden by `SILENT_MODE`. Default is `no`.
 
 > [!NOTE]
