@@ -92,7 +92,7 @@ local function render()
             escape(info.anime_name or "Unknown"),
             info.anime_id or "?",
             info.episode or "?",
-            info.current_status or "CURRENT"
+            info.anime_id and (info.current_status or "not on your list") or "?"
         )
 
     local lines = {}
@@ -136,8 +136,8 @@ local function render()
 end
 
 local function extract_id(text)
-    text = text:match("^%s*(.-)%s*$")
-    return text:match("anilist%.co/anime/(%d+)") or text:match("^(%d+)$")
+    local id = tonumber(text:match("anilist%.co/anime/(%d+)") or text:match("^(%d+)$"))
+    return id and id > 0 and id or nil
 end
 
 local function key_of(text)
@@ -157,7 +157,7 @@ local function refresh()
     if text == "" then
         state.results = state.detected
     elseif anilist_id then
-        state.results = { { id = tonumber(anilist_id), title = "AniList ID " .. anilist_id } }
+        state.results = { { id = anilist_id, title = "AniList ID " .. anilist_id } }
     elseif memo[text] then
         state.results = memo[text]
     else
@@ -244,9 +244,10 @@ local function clear_field()
 end
 
 local function paste()
-    -- mpv 0.40+ can read the clipboard itself
+    -- mpv 0.40+ can read the clipboard itself, and from 0.42 on some platforms only once told to update it
+    mp.command_native({ "update-clipboard", "text" }, true)
     local text = mp.get_property("clipboard/text")
-    if text then
+    if text and text ~= "" then
         return append((text:gsub("[\r\n]+$", "")))
     end
 
@@ -461,15 +462,17 @@ local function open()
     bind("DEL", clear_field)
     bind("Ctrl+v", paste)
     bind("any_unicode", function(event)
-        local text = event and event.key_text or ""
-        if (event.event == "down" or event.event == "repeat") and text ~= "" and not text:find("[\r\n]") then
+        local text = event.key_text or ""
+        -- "press" is text from the terminal or an input method
+        if event.event ~= "up" and text ~= "" and not text:find("[\r\n]") then
             append(text)
         end
     end, { repeatable = true, complex = true })
 
     render()
+    local opened = state
     deps.ensure_info(function(info)
-        if state.active then
+        if state == opened and state.active then
             prefill(info)
         end
     end)

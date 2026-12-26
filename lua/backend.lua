@@ -10,7 +10,8 @@ if mp.get_property("platform") == "windows" then
     interpreters = { { "python" }, { "py", "-3" } }
 end
 local current = 1
-local entry_point = config.script_dir .. "anilistUpdater.py"
+local last_path -- of the file played last, for corrections made once it has ended
+local entry_point = utils.join_path(config.script_dir, "anilistUpdater.py")
 
 -- ani-cli plays remote streams, so the filename means nothing and the media title is used instead.
 -- It names them with --force-media-title="<title> Episode <n>" on the command line.
@@ -27,13 +28,16 @@ end
 
 -- What identifies the current file to the backend.
 function M.get_path()
+    if not mp.get_property("path") then
+        return last_path or ""
+    end
     local title = mp.get_property("media-title")
     if M.is_ani_cli() and title and title ~= "" then
         -- a "/" would be read as a folder
         return (title:gsub("/", " "))
     end
 
-    local path = mp.get_property("path") or ""
+    local path = mp.get_property("path")
     if M.is_stream() then
         -- a query string can hold secrets such as an api_key
         path = path:gsub("[?#].*$", "")
@@ -52,6 +56,10 @@ function M.get_path()
     end
     return path
 end
+
+mp.register_event("file-loaded", function()
+    last_path = M.get_path()
+end)
 
 local function last_line(text)
     local last
