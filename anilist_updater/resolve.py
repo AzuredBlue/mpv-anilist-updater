@@ -355,6 +355,11 @@ def _listed_seasons(series: list[Media]) -> list[list[Media]]:
     return seasons
 
 
+def _numbered_season(media: Media, number: int) -> bool:
+    ordinal = re.compile(rf"\b(?:{number}(?:st|nd|rd|th) Season|Season {number})\b", re.IGNORECASE)
+    return any(ordinal.search(name) for name in _all_names(media))
+
+
 def _nth_season(
     client: AniListClient, file: FileInfo, formats: list[str], *, found: bool = False
 ) -> AnimeInfo | None:
@@ -378,8 +383,7 @@ def _nth_season(
         # Some count every entry ("Mushishi Zoku Shou 2" as S03)
         group = listed[number - 1] if len(listed) >= number else seasons[number - 1 : number]
         # AniList splits some seasons in two, so one named "4th Season" is the fourth whatever its place
-        ordinal = re.compile(rf"\b(?:{number}(?:st|nd|rd|th) Season|Season {number})\b", re.IGNORECASE)
-        named = next((s for s in seasons if any(ordinal.search(name) for name in _all_names(s))), None)
+        named = next((s for s in seasons if _numbered_season(s, number)), None)
         # A season split in two is numbered on from its first entry ("Stone Ocean Part 2" is S05E13 and on)
         if (not named or named in group) and (located := locate_episode(group, file.episode)):
             return _to_info(*located, file)
@@ -760,7 +764,8 @@ def resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
         AnimeInfo: The entry and the file's episode relative to it.
     """
     # A part past a later season is the story arc ("JoJo's Bizarre Adventure Part 7: Steel Ball Run S06E05")
-    if file.part and file.season and 1 < file.season < file.part:
+    # and the first part of a later season is found like the season
+    if file.part and file.season and (1 < file.season < file.part or file.part == 1 < file.season):
         file = replace(file, part=None)
     formats = _formats(file)
     if file.absolute and file.absolute != file.episode and (info := _by_absolute(client, file, formats)):
@@ -783,6 +788,40 @@ def _after_earlier_parts(first: Media, file: FileInfo, graph: _Graph) -> int | N
         cursor = earlier[0]
         offset += cursor.get("episodes") or 0
     return file.episode - offset if file.episode > offset else None
+
+
+def _linked_part(first: Media, file: FileInfo, results: list[Media], graph: _Graph) -> Media | None:
+    """The part the file names, when the search found the show without it ("Spy x Family Part 2" has a times sign).
+
+    The entry found stays when no part of the show is named so; None if it isn't even of the file's season.
+    """
+
+    def named(media: Media) -> bool:
+        return any(_has_phrase(media, f"{word} {file.part}") for word in ("Part", "Cour"))
+
+    number = file.season or 1
+    if (file.part or 0) < 2 or first["format"] not in SEASON_FORMATS:
+        return first
+    # "Re Zero Season 2 Part 2" finds its "Break Time" shorts first
+    if not _is_series_start(first) and _score(first, file.title) <= 1:
+        first = next((m for m in results if _is_series_start(m) and named(m)), first)
+    if named(first) and (number == 1 or _numbered_season(first, number)):
+        return first
+    of_season = number == 1 or _names_season(first, file.title, number)
+    if of_season:
+        start = _first_season(first, graph, file.title, SEASON_FORMATS) if number == 1 else first
+        parts = (main_series(results, file.title, graph.fetch, start) or [])[file.part - 1 :]
+        if number == 1 or (parts and named(parts[0])):
+            return parts[0] if parts and named(parts[0]) else first
+    # "Food Wars S03 Part 2" is "The Third Plate: Totsuki Train Arc", so the seasons are counted; and "JoJo S02 Part 2"
+    # finds "Stone Ocean Part 2", of the fifth
+    seasons = main_series(results, file.title, graph.fetch) or []
+    group = next(iter(_listed_seasons(seasons)[number - 1 :]), [])
+    numbered = next((m for m in seasons if _numbered_season(m, number)), None)
+    counted = len(group) >= file.part and (not numbered or numbered in group)
+    if counted and (first in seasons if named(first) else first in seasons[:1] + group):
+        return first if named(first) and first in group else group[file.part - 1]
+    return first if of_season or first in group else None
 
 
 def _continued(first: Media, file: FileInfo, graph: _Graph) -> AnimeInfo | None:
@@ -958,7 +997,9 @@ def _shorter_title(
     return None
 
 
-def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo:
+def _resolve_title(  # ruff: ignore[too-many-return-statements]
+    client: AniListClient, file: FileInfo, formats: list[str]
+) -> AnimeInfo:
     user_list, everything = client.search(file.query, file.year, formats)
     results = _choose(user_list, everything, file.query, series=not file.media_format, marks=file.marks)
     results = _with_alt_title(_by_subtitle(client, file, _plainly_named(results, file), formats), file)
@@ -987,6 +1028,7 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
             and (_start_year(m) or file.year) >= file.year
             and _names_season(m, file.title, number)
         ]
+    guessed = not results
     results = results or _variants(client, file, formats, _alternatives(file))
     if not results:
         # A title spelled almost like the file's goes before one that only shares its first or last words
@@ -1008,6 +1050,13 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
     dated = dated or _of_that_year(results, first, file)
     first = dated or first
     graph = _Graph([*everything, *results], client.related)
+    part = _linked_part(first, file, results, graph)
+    if guessed and not part:
+        # "Overlord S02 Part 2" is all of the second season on AniList, not the first
+        if info := _retry(client, file, replace(file, part=None)):
+            return info
+        raise SkipUpdate(f"Couldn't find that season! ({file.query}).")
+    first = part or first
     seasons = _season_formats(first)
     if not (dated or (file.season or 0) > 1 or file.part) and first["format"] in seasons:
         # AniList may rank a later season first; the user's list can lack the ones between

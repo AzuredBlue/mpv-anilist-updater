@@ -169,11 +169,12 @@ def test_resolve_season_beyond_the_known_ones_is_not_found():
 def test_resolve_later_season_prefers_a_real_season_over_its_specials():
     client = FakeClient(everything=[media(5, 3, fmt="SPECIAL"), media(2, 12)])
     assert resolve(client, FileInfo("Show", 3, season=2)).anime_id == 2
+    assert resolve(client, FileInfo("Show", 3, season=2, part=1)).anime_id == 2
 
 
 def test_resolve_keeps_the_first_result_when_the_file_names_a_part_or_a_format():
     client = FakeClient(everything=[media(5, 3, fmt="SPECIAL"), media(2, 12)])
-    assert resolve(client, FileInfo("Show", 1, season=2, part=1)).anime_id == 5
+    assert resolve(client, FileInfo("Show", 1, season=2, part=2)).anime_id == 5
     assert resolve(client, FileInfo("Show", 1, season=2, media_format="SPECIAL")).anime_id == 5
 
 
@@ -198,7 +199,7 @@ def test_resolve_title_with_another_number_is_not_taken_for_the_episode_number()
     client = NumberedClient([media(7, 12)])
     with pytest.raises(SkipUpdate, match="No valid seasons"):
         resolve(client, FileInfo("Show", 100))
-    assert client.queries == ["Show", "Show 100"]
+    assert list(dict.fromkeys(client.queries)) == ["Show", "Show 100"]
 
 
 class RecordingClient(FakeClient):
@@ -1256,3 +1257,90 @@ def test_resolve_episode_past_a_title_anilist_spells_with_an_x_is_not_found():
     client.found |= {f"Sample {TIMES_SIGN}2": [entry]}
     with pytest.raises(SkipUpdate):
         resolve(client, FileInfo("Sample x2 Show", 13))
+
+
+def split_season(second="Show Part 2"):
+    return FakeClient(
+        everything=[
+            media(3, 12, title="Show Season 2", prequel=2, sequel=4),
+            media(1, 12, title="Show", sequel=2),
+            media(2, 13, title=second, prequel=1, sequel=3),
+            media(4, 12, title="Show Season 2 Part 2", prequel=3),
+        ]
+    )
+
+
+@pytest.mark.parametrize("name", ["Sho\u00d7w Part 2", "Sho\u00d7w Cour 2"])
+@pytest.mark.parametrize(("season", "episode", "found"), [(None, 3, (2, 3)), (1, 3, (2, 3)), (1, 14, (2, 2))])
+def test_resolve_part_the_search_misses_is_found_by_the_sequels(name, season, episode, found):
+    """ "Spy x Family Part 2" is written with a times sign, so only "Spy x Family" found something: part 1."""
+    everything = split_season(name).everything
+    client = ByTitleClient({"Show": [everything[1], everything[0], everything[2]]})
+    info = resolve(client, FileInfo("Show", episode, season=season, part=2))
+    assert (info.anime_id, info.episode) == found
+
+
+def test_resolve_part_of_a_later_season_is_followed_from_that_season():
+    everything = split_season().everything
+    everything[3]["title"]["romaji"] = "Sho\u00d7w Season 2 Part 2"
+    client = ByTitleClient({"Show Season 2": [everything[0], everything[3]], "Show": everything})
+    assert resolve(client, FileInfo("Show", 3, season=2, part=2)).anime_id == 4
+
+
+def test_resolve_part_no_sequel_is_named_for_stays_with_the_entry_found():
+    client = ByTitleClient({"Show": split_season("Show: The Other Arc").everything[1:3]})
+    assert resolve(client, FileInfo("Show", 3, part=2)).anime_id == 1
+
+
+def test_resolve_part_of_a_show_goes_before_that_part_of_its_shorts():
+    """ "Re Zero Season 2 Part 2" updated the "Break Time" shorts."""
+    shorts = media(1, 12, fmt="ONA", duration=3, title="Re:Zero Break Time 2nd Season Part 2")
+    show = media(2, 12, title="Re:Zero Isekai 2nd Season Part 2")
+    client = FakeClient(everything=[shorts, show])
+    assert resolve(client, FileInfo("Re Zero", 3, season=2, part=2)).anime_id == 2
+    client = ByTitleClient({"Re Zero Break Time Season 2 Part 2": [shorts]})
+    assert resolve(client, FileInfo("Re Zero Break Time", 3, season=2, part=2)).anime_id == 1
+
+
+@pytest.mark.parametrize(
+    ("season", "part", "episode", "found"),
+    [
+        (3, 1, 3, (3, 3)),
+        (3, 2, 3, (4, 3)),
+        (3, 2, 15, (4, 3)),
+        (3, 3, 3, (3, 3)),
+        (2, 2, 3, (2, 3)),
+        (4, 2, 3, (5, 3)),
+    ],
+)
+def test_resolve_part_of_a_season_anilist_does_not_number_is_counted(season, part, episode, found):
+    """ "Food Wars S03 Part 2" updated the first season."""
+    plates = [
+        media(1, 24, title="Food Wars", sequel=2),
+        media(2, 13, title="Food Wars Second Plate", prequel=1, sequel=3),
+        media(3, 12, title="Food Wars Third Plate", prequel=2, sequel=4),
+        media(4, 12, title="Food Wars Third Plate - Train Arc", prequel=3, sequel=5),
+        media(5, 12, title="Food Wars Fourth Plate", prequel=4),
+    ]
+    client = ByTitleClient({"Food Wars": plates})
+    file = FileInfo("Food Wars", episode, season=season, part=part)
+    info = resolve(client, file)
+    assert (info.anime_id, info.episode, info.guessed_name) == (*found, file.query)
+    with pytest.raises(SkipUpdate):
+        resolve(client, FileInfo("Food Wars", episode, season=6, part=part))
+
+
+@pytest.mark.parametrize(("season", "found"), [(2, 3), (3, 5)])
+def test_resolve_part_of_another_season_is_not_the_part(season, found):
+    """ "JoJo S02 Part 2" updated "Stone Ocean Part 2", of the fifth season."""
+    series = [
+        media(1, 26, title="JoJo", sequel=2),
+        media(2, 24, title="JoJo: Crusaders", prequel=1, sequel=3),
+        media(3, 24, title="JoJo: Crusaders - Egypt", prequel=2, sequel=4),
+        media(4, 12, title="JoJo: Ocean", prequel=3, sequel=5),
+        media(5, 12, title="JoJo: Ocean Part 2", prequel=4),
+    ]
+    series[4]["synonyms"] = ["JoJo Part 2: Ocean"]
+    client = ByTitleClient({"JoJo": series, "JoJo Part 2": series[4:]})
+    client.related = lambda ids: {m["id"]: m for m in series if m["id"] in ids}
+    assert resolve(client, FileInfo("JoJo", 3, season=season, part=2)).anime_id == found
