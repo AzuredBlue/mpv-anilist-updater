@@ -126,7 +126,7 @@ def _refusal(message: str, status: int | None) -> AniListError:
 
 
 class AniListClient:
-    """The three AniList operations the updater needs."""
+    """The AniList operations the updater needs."""
 
     def __init__(self, token: str | None) -> None:
         """Create a client; without a token only public data is readable."""

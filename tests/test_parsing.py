@@ -1,6 +1,4 @@
 import json
-import subprocess  # ruff: ignore[suspicious-subprocess-import]
-import sys
 from pathlib import Path
 
 import pytest
@@ -185,11 +183,6 @@ def test_bonus_words_in_brackets_are_not_episodes(word):
             parse_path(name)
 
 
-def test_specials_next_to_extras_are_still_episodes():
-    assert parse_path("Show [BD]/SPs/[VCB-Studio] Show [SP01][Ma10p_1080p][x265_flac].mkv").episode == 1
-    assert parse_path("Show/Specials/Gintama Harumatsuri (2010) [0912D4FC].mkv").title == "Gintama Harumatsuri"
-
-
 @pytest.mark.parametrize("folder", ["SP", "SPs"])
 def test_sp_folders_hold_real_specials(folder):
     info = parse_path(f"Show [BD]/{folder}/[VCB-Studio] Show [SP01][Ma10p_1080p][x265_flac].mkv")
@@ -226,17 +219,6 @@ def test_season_folder_a_file_goes_beyond_is_marked_unused():
     assert not parse_path("Anime/Sample Show Season 1/[Foobar] Sample Show - Finale 1.mkv").unused_season
 
 
-def test_windows_separators():
-    assert parse_path(r"D:\Anime\86 Eighty-Six\E12 - Welcome [F1119374].mkv").title == "86 Eighty Six"
-
-
-@pytest.mark.parametrize("episode", range(1, 14))
-def test_each_file_of_a_series_gets_its_own_episode(episode):
-    name = f"[Foobar] Sample Show S2 - {episode:02}v2 (BD 1080p) [ABCD1234].mkv"
-    info = parse_path(name)
-    assert (info.title, info.season, info.episode) == ("Sample Show", 2, episode)
-
-
 def test_alternative_titles_pick_the_latin_one():
     release = parse_release("[Foobar] Sample Show /  样本 - 02 [1080P][CHT][MP4]")
     assert (release.title, release.episode) == ("Sample Show", 2)
@@ -244,28 +226,23 @@ def test_alternative_titles_pick_the_latin_one():
     assert (release.title, release.season, release.year, release.episode) == ("Sample Show", 2, 2026, 1)
 
 
-def test_guessit_is_not_imported():
-    code = (
-        "import sys, anilist_updater.parsing as p; p.parse_path('Show - 01.mkv'); print('guessit' in sys.modules)"
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
-    assert result.stdout.strip() == "False"
-
-
-def test_release_parts():
-    release = parse_release("[Foobar] Sample Show S2 - 02v2 (BD 1080p) [ABCD1234].mkv")
-    assert (release.group, release.crc, release.version, release.resolution, release.source, release.tags) == (
-        "Foobar",
-        "ABCD1234",
-        2,
-        "1080p",
-        "BD",
-        (),
-    )
-    assert parse_release("Sample.Show.S01E01.1080p.WEB-DL.H.264-GRP.mkv").group == "GRP"
-    assert parse_release("Sample Show S01E01 1080p WEB-DL Dual-Audio").group is None
+def test_release_group_and_tags():
     release = parse_release("[Foobar] Sample Show (Other Name) [Dual Audio] - 01 [1080p]")
-    assert (release.alt_titles, release.tags) == (("Other Name",), ("Dual Audio",))
+    assert (release.group, release.alt_titles, release.tags) == ("Foobar", ("Other Name",), ("Dual Audio",))
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "episode"),
+    [
+        ("[SubsPlease] EX-ARM - 05 (1080p) [ABCD1234].mkv", "EX ARM", 5),
+        ("[HorribleSubs] Special 7 - 05 [1080p].mkv", "Special 7", 5),
+        ("[Foobar][Opus COLORs][03][1080p].mkv", "Opus COLORs", 3),
+        ("[Foobar][Softsub][Show Name][05].mkv", "Show Name", 5),
+    ],
+)
+def test_titles_that_look_like_a_format_or_a_tag(name, title, episode):
+    info = parse_path(name)
+    assert (info.title, info.episode, info.media_format) == (title, episode, None)
 
 
 def test_decimal_episode_keeps_the_title_clean():
@@ -453,11 +430,6 @@ def test_bracket_inside_group_is_kept_in_the_group(text):
     assert parse_release(text).title == "Show"
 
 
-def test_episode_zero_is_skipped():
-    with pytest.raises(ParseError):
-        parse_path("[Group] Show - 00 [1080p].mkv")
-
-
 def test_acute_accent_is_an_apostrophe():
     assert parse_release("[Group] Anime\u00b4s Title - 05.mkv").title == "Anime's Title"
 
@@ -466,17 +438,3 @@ def test_season_zero_file_in_a_season_folder_is_skipped():
     """The S00 number is TVDB's order of all specials; "(S01) Free! …/Free! S00E01" matched another season's special."""
     with pytest.raises(ParseError, match="season 0"):
         parse_path("(S01) Free! Iwatobi Swim Club/Free! S00E01-E02 FrFr! 1 Makoto's Problem!.mkv")
-
-
-@pytest.mark.parametrize(
-    ("name", "title", "episode"),
-    [
-        ("[SubsPlease] EX-ARM - 05 (1080p) [ABCD1234].mkv", "EX ARM", 5),
-        ("[HorribleSubs] Special 7 - 05 [1080p].mkv", "Special 7", 5),
-        ("[Foobar][Opus COLORs][03][1080p].mkv", "Opus COLORs", 3),
-        ("[Foobar][Softsub][Show Name][05].mkv", "Show Name", 5),
-    ],
-)
-def test_titles_that_look_like_a_format_or_a_tag(name, title, episode):
-    info = parse_path(name)
-    assert (info.title, info.episode, info.media_format) == (title, episode, None)

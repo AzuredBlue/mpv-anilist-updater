@@ -12,7 +12,6 @@ local state = {
     tracked = false, -- whether the current file is updated automatically
     skipped = nil, -- the response that found no anime for it, so it isn't looked up again
     waiting = {}, -- callbacks for the detection in flight
-    fetching = false,
 }
 
 local progress_timer
@@ -36,7 +35,7 @@ local function notify(response, manual)
             osd(response.message, 5)
         end
     elseif response.ok then
-        osd(response.message or "Updated anime correctly.", 5)
+        osd(response.message, 5)
     end
 end
 
@@ -47,17 +46,15 @@ local function ensure_info(callback)
         return callback and callback(state.info, state.skipped)
     end
     table.insert(state.waiting, callback or function() end)
-    if state.fetching then
+    if #state.waiting > 1 then
         return
     end
 
-    state.fetching = true
     local generation = state.generation
     backend.call("info", {}, function(response)
         if generation ~= state.generation then
             return
         end
-        state.fetching = false
         state.info = state.corrected or (response.ok and response.info or nil)
         state.skipped = response.kind == "skip" and response or nil
         if state.info then
@@ -111,10 +108,10 @@ end
 
 local function launch_anilist()
     ensure_info(function(info, response)
-        if info and info.anime_id then
+        if info then
             osd('Opening AniList for "' .. (info.anime_name or "?") .. '"')
             open("https://anilist.co/anime/" .. info.anime_id)
-        elseif response and response.kind ~= "cancelled" and response.message then
+        elseif response.kind ~= "cancelled" then
             notify(response, true)
         else
             mp.osd_message("Error: Anime info not loaded yet.", 3)
@@ -151,8 +148,7 @@ progress_timer = mp.add_periodic_timer(1, function()
     if not overlay.correcting() then
         update_if_watched()
     end
-end)
-progress_timer:kill()
+end, true)
 
 -- For what was watched since the last tick, or while a correction was left open
 mp.add_hook("on_unload", 50, function()
@@ -165,13 +161,10 @@ mp.register_event("file-loaded", function()
     progress_timer:kill()
     state.generation = state.generation + 1
     state.info, state.corrected, state.skipped, state.waiting = nil, nil, nil, {}
-    state.fetching, state.tracked = false, false
+    state.tracked = false
 
-    if not backend.is_ani_cli() then
-        local path = backend.get_path()
-        if not path or backend.is_stream() or not config.is_eligible(path) then
-            return
-        end
+    if not backend.is_ani_cli() and (backend.is_stream() or not config.is_eligible(backend.get_path())) then
+        return
     end
 
     -- Detect early so the update and the keybinds have the info ready

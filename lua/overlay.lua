@@ -81,7 +81,7 @@ local function render()
         return
     end
     local width, height = mp.get_osd_size()
-    if not width or width == 0 or height == 0 then
+    if width == 0 or height == 0 then
         return
     end
 
@@ -147,9 +147,6 @@ end
 -- Work out what the search box offers for its text. Only a title long enough and not seen before
 -- costs a request; one request at a time, and a finished one re-checks what was typed meanwhile.
 local function refresh()
-    if not state.active then
-        return
-    end
     local text = key_of(state.query)
     local anilist_id = extract_id(text)
     state.error = nil
@@ -175,14 +172,10 @@ local function refresh()
                     return
                 end
                 state.inflight = false
-                if not found and state.active and key_of(state.query) == text then
-                    state.error = response.message
-                end
-                if state.active and not state.timer:is_enabled() and key_of(state.query) ~= text then
+                if key_of(state.query) == text then
+                    state.results, state.error = found or {}, not found and response.message or nil
+                elseif state.active and not state.timer:is_enabled() then
                     return refresh()
-                end
-                if state.active and key_of(state.query) == text then
-                    state.results = memo[text] or {}
                 end
                 render()
             end)
@@ -296,7 +289,7 @@ local function submit()
     local episode
     if state.episode ~= "" then
         episode = tonumber(state.episode)
-        if not episode or episode < 1 then
+        if episode < 1 then
             return mp.osd_message("Episode override must be a positive number.", 2)
         end
     end
@@ -313,7 +306,7 @@ local function submit()
             )
         end
         -- Only what was typed is sent; a score read for the detected anime isn't copied to another one.
-        if picked.id ~= (state.info or {}).anime_id or value ~= state.score_loaded then
+        if picked.id ~= state.info.anime_id or value ~= state.score_loaded then
             score = value
         end
     end
@@ -386,7 +379,7 @@ end
 
 -- The score is read for the detected anime in the user's score format.
 local function load_score(info)
-    if not (info and info.anime_id) then
+    if not info then
         return
     end
     local requested_by = state
@@ -414,13 +407,11 @@ local function prefill(info)
     state.info, state.loading = info, false
     load_score(info)
     if info then
-        state.detected = info.anime_id
-                and { { id = info.anime_id, title = info.anime_name, status = info.current_status } }
-            or {}
+        state.detected = { { id = info.anime_id, title = info.anime_name, status = info.current_status } }
         if state.query == "" then
             state.results = state.detected
         end
-        state.episode = state.episode ~= "" and state.episode or tostring(info.episode or "")
+        state.episode = state.episode ~= "" and state.episode or tostring(info.episode)
         if not state.status_changed then
             state.status_index = status_index(info.current_status)
         end
@@ -442,12 +433,10 @@ local function open()
         status_index = 1,
         status_changed = false,
         score = "",
-        score_loaded = 0,
         score_edited = false,
     }
 
-    state.timer = mp.add_timeout(DEBOUNCE, refresh)
-    state.timer:kill()
+    state.timer = mp.add_timeout(DEBOUNCE, refresh, true)
 
     bind("ESC", close)
     bind("ENTER", submit)

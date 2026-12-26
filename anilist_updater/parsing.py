@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from .errors import ParseError
 from .models import FileInfo
-from .release import VIDEO_EXTENSIONS, Release, fold_title, is_extra_folder, parse_release
+from .release import Release, fold_title, is_extra_folder, parse_release, prepare
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +26,6 @@ _PACK_WORDS = re.compile(
 
 # A folder that only sorts the files ("Show/Series/" next to "Show/OVA/"), never the show's name
 _GENERIC_FOLDER = re.compile(r"Series|TV|Anime|Episodes?|Videos?", re.IGNORECASE)
-_SPS_FOLDER = re.compile(r"SPs", re.IGNORECASE)
 _ARC_FOLDER = re.compile(r"Season\s*\d{1,2}\s*(?:\(Part[^)]*\))?\s*-?\s*(?P<arc>[^\W\d_][^\[\(]*)", re.IGNORECASE)
 
 
@@ -49,16 +48,14 @@ class _Details:
 
 def _split_path(path: str) -> list[str]:
     """Split on separators, but not inside brackets ("[720p/MKV]") or spaced out ("Title / Other title")."""
-    if "/" not in path and "\\" not in path:
-        return [path]
     parts, depth, start = [], 0, 0
     original = path
     path = path.replace("\\", "/")
     for i, char in enumerate(path):
         if char in "[({":
-            depth = min(depth + 1, 1)
+            depth = 1
         elif char in "])}":
-            depth = max(depth - 1, 0)
+            depth = 0
         elif char == "/" and not depth and not (path[i - 1 : i].isspace() and path[i + 1 : i + 2].isspace()):
             # A fraction in a stream title ("Ranma 1/2 - 03"), not a numeric directory.
             if original.startswith(" 1/2 ", i - 2) and not re.search(r"\bSeason 1$", path[start:i], re.IGNORECASE):
@@ -111,7 +108,7 @@ def _skip_reason(release: Release, parent: Release | None, parts: list[str]) -> 
     if parent.skip:
         return parent.skip
     # "SPs/[Group] Show [Mini Anime 01]": beside the numbered specials, a file with no number or format is a bonus
-    if _SPS_FOLDER.fullmatch(parts[-2].strip()) and release.episode is None and not release.media_format:
+    if parts[-2].strip().lower() == "sps" and release.episode is None and not release.media_format:
         return "an extra, not an episode"
     if len(parts) > 2 and is_extra_folder(parts[-3]):  # "Extras/Eyecatches/"
         return "an extra, not an episode"
@@ -126,12 +123,11 @@ def _words(text: str) -> str | None:
 
 def _alt_title(name: str, release: Release) -> str | None:
     """The other name of the show in the file: a bracketed one, or the title after "Movie 01 -"."""
-    stem, _, extension = name.replace("_", " ").rpartition(".")
-    if match := _MOVIE_SUBTITLE.search(stem if extension.lower() in VIDEO_EXTENSIONS else name):
+    if match := _MOVIE_SUBTITLE.search(prepare(name)):
         alt = match["subtitle"]
     else:
         alt = next((a for a in release.alt_titles if re.search(r"[^\W\d_]{3}", a)), "")
-    return _words(alt.replace("`", "'"))
+    return _words(alt)
 
 
 def _folder_title(parent: Release | None, release: Release) -> str | None:
@@ -163,11 +159,6 @@ def _named_special(release: Release, parent: Release | None) -> Release | None:
     return replace(release, title=parent.title, season=None, media_format="SPECIAL", skip=None)
 
 
-def _show_folder(parent: Release, grandparent: Release | None) -> Release:
-    """The folder that names the show: the parent, or above a bare "Season 2/"."""
-    return grandparent if not parent.title and grandparent else parent
-
-
 def _season_folder(parent: Release | None, grandparent: Release | None, release: Release) -> Release | None:
     """The folder whose season and part apply to a file with a title of its own.
 
@@ -176,7 +167,7 @@ def _season_folder(parent: Release | None, grandparent: Release | None, release:
     """
     if parent is None or not release.title:
         return None
-    show = _show_folder(parent, grandparent)
+    show = grandparent or parent
     return parent if fold_title(show.title or "") == fold_title(release.title) else None
 
 
@@ -184,7 +175,7 @@ def _unused_season_folder(parent: Release | None, grandparent: Release | None, r
     """Whether a season folder of this show was left out because the file names more than the show ("Show - Finale 1")."""
     if parent is None or not release.title:
         return False
-    own, folder = fold_title(release.title), fold_title(_show_folder(parent, grandparent).title or "")
+    own, folder = fold_title(release.title), fold_title((grandparent or parent).title or "")
     return (parent.season or 0) > 1 and bool(folder) and own.startswith(folder) and own != folder
 
 

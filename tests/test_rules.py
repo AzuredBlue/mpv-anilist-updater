@@ -15,8 +15,9 @@ def test_next_episode_is_recorded():
     assert plan_update(info(), Options()) == [Save(Status.CURRENT, 4)]
 
 
-def test_planning_becomes_current():
-    assert plan_update(info(Status.PLANNING, progress=0, episode=1), Options()) == [Save(Status.CURRENT, 1)]
+@pytest.mark.parametrize("status", [Status.PLANNING, Status.PAUSED])
+def test_planning_and_paused_become_current(status):
+    assert plan_update(info(status, progress=0, episode=1), Options()) == [Save(Status.CURRENT, 1)]
 
 
 @pytest.mark.parametrize("episode", [2, 3])
@@ -56,6 +57,18 @@ def test_rewatching_an_old_episode_is_skipped(episode):
 def test_rewatching_disabled_skips():
     with pytest.raises(SkipUpdate):
         plan_update(info(Status.REPEATING), Options(update_progress_when_rewatching=False))
+
+
+@pytest.mark.parametrize(("flag", "expected"), [(True, Status.COMPLETED), (False, Status.REPEATING)])
+def test_the_last_episode_of_a_rewatch_completes_when_enabled(flag, expected):
+    options = Options(set_to_completed_after_last_episode_rewatching=flag)
+    planned = plan_update(info(Status.REPEATING, progress=11, episode=12), options)
+    assert planned == [Save(expected, 12)]
+
+
+def test_completed_first_episode_is_no_rewatch_by_default():
+    with pytest.raises(SkipUpdate, match="modifiable"):
+        plan_update(info(Status.COMPLETED, progress=12, episode=1), Options())
 
 
 def test_completed_first_episode_rewatch_takes_two_writes():

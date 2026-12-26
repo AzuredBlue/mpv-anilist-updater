@@ -5,24 +5,8 @@ and bracketed tags are set aside, the text before the first technical token is s
 and the title is whatever precedes the earliest marker. Nothing after the episode marker is interpreted, because
 that is the episode's own title (only extra tags such as NCOP are still read there).
 
-Compared with other parsers on 2,535 files (paths with folders) sampled across about 2,000 nyaa and nekobt
-torrents: 2,291 labeled episodes and 244 extras (S00 files left out). Each path was labeled blind by a model and
-the labels any parser disagreed with were checked again blind (93% held). Every parser's output was resolved
-against the same offline anime database with the same code, so only the parser differs. The offline database
-is not AniList itself, so every row might undercount.
-
-    parser                          correct  wrong anime  wrong episode  not found
-    this                            84.9%    7.8%         1.2%           6.1%
-    old                             80.5%    10.2%        1.7%           7.6%
-    aniparse + folder title         75.4%    12.6%        3.5%           8.5%
-    anitopy + folder title          78.5%    10.0%        1.7%           9.7%
-    aniparser + folder title        70.1%    16.4%        4.3%           9.3%
-    guessit, filename               72.2%    15.1%        3.0%           9.7%
-    guessit, full path              68.4%    14.9%        3.9%           12.8%
-
-By kind of entry, correct, against the next best parser: series (2,038) 85.8% against 81.9%, movies (144) 84.7%
-against 73.6%, OVAs and specials (109) 69.7% against 64.2%. Of the 244 extras (menus, creditless openings,
-trailers), this parser skips 208 and the others between 29 and 75.
+Measured in October 2026 on 2,535 labeled files against an offline anime database, it found the right entry and
+episode for 84.9%. The best other parser, anitopy with the folder's title, found 78.5%, so none is used here.
 """
 
 import logging
@@ -40,8 +24,8 @@ FORMATS = {
     "OAV": "OVA",
     "OAD": "OVA",
     "ONA": "ONA",
-    "Special": "SPECIAL",
-    "Specials": "SPECIAL",
+    "SPECIAL": "SPECIAL",
+    "SPECIALS": "SPECIAL",
     "SP": "SPECIAL",
     "SPE": "SPECIAL",
     "EX": "SPECIAL",
@@ -147,7 +131,7 @@ _DECIMAL_EPISODE = re.compile(
 )
 # "S01E05", "S01E05v2", "S01E01E02", "S01E01-03"
 _SEASON_EPISODE = re.compile(
-    r"(?:\b|(?<=[a-z]))S(?P<season>\d{1,2}) ?E(?P<ep>\d{1,4})(?:\s?v(?P<ver>\d+))?(?:(?:E|[-~]E?)(?P<last>\d{1,4}))*(?!\w)",
+    r"(?:\b|(?<=[a-z]))S(?P<season>\d{1,2}) ?E(?P<ep>\d{1,4})(?:\s?v\d+)?(?:(?:E|[-~]E?)(?P<last>\d{1,4}))*(?!\w)",
     re.IGNORECASE,
 )
 # "s01ova02"
@@ -156,21 +140,21 @@ _SEASON_OVA = re.compile(r"\bS(?P<season>\d{1,2})(?P<format>OVA|OAD|SP)(?P<ep>\d
 _VOLUME_EPISODE = re.compile(r"\bVol(?:ume)?\.?\s*\d+\s+(?P<ep>0\d|[1-9]\d)(?!\w)", re.IGNORECASE)
 # "S2 02", "S2 - 02", "Season 2 - 02": the number after a season is the episode
 _SEASON_NUMBER = re.compile(
-    r"\b(?:Season\s*|S)(?P<season>\d{1,2})(?:\s+|\s*-\s*)(?P<ep>\d{1,4})(?:\s?v(?P<ver>\d+))?(?!\w)", re.IGNORECASE
+    r"\b(?:Season\s*|S)(?P<season>\d{1,2})(?:\s+|\s*-\s*)(?P<ep>\d{1,4})(?:\s?v\d+)?(?!\w)", re.IGNORECASE
 )
 # "E05", "EP05v2", "Episode 5"
 # Also "Episode 121-125", "Ep. 1-5", "Episodio 009" and "Episode - 07"
 _EPISODE_WORD = re.compile(
     r"\b(?:(?:E|EP)\.?\s*|(?:Episode|Episodio|Episódio|Épisode|Folge|Cap[ií]tulo)\.?\s*(?:-\s*)?)(?P<ep>\d{1,4})"
-    r"(?:v(?P<ver>\d+))?"
+    r"(?:v\d+)?"
     r"(?:[-~](?:E(?:P|pisode)?\.?\s*)?(?P<last>\d{1,4}))?(?!\w)",
     re.IGNORECASE,
 )
 # "2x05": season, then episode
-_SEASON_X_EPISODE = re.compile(r"\b(?P<season>\d{1,2})x(?P<ep>\d{2,3})(?:v(?P<ver>\d+))?(?!\w)", re.IGNORECASE)
+_SEASON_X_EPISODE = re.compile(r"\b(?P<season>\d{1,2})x(?P<ep>\d{2,3})(?:v\d+)?(?!\w)", re.IGNORECASE)
 # "第05话", "#05", "#01v2", "#1-4"
 _EPISODE_MARK = re.compile(
-    r"(?:第\s*|#\s*)(?P<ep>\d{1,4})(?:v(?P<ver>\d+))?(?:[-~](?P<last>\d{1,4}))?(?:\s*[话話集回]|(?!\w))"
+    r"(?:第\s*|#\s*)(?P<ep>\d{1,4})(?:v\d+)?(?:[-~](?P<last>\d{1,4}))?(?:\s*[话話集回]|(?!\w))"
 )
 # "Ep.22", "E08" or "Ep.26.Sp.02.END" at the very end of what follows the technical words
 _LATE_EPISODE = re.compile(
@@ -178,7 +162,7 @@ _LATE_EPISODE = re.compile(
 )
 # " - 05", " - 05v2", " - 111c", " - 152", " - 01-02", " - 01+02", " - 01 ~ 26": a dash with spaces, so "07-Ghost"
 # and "K-On" never match
-_DASH_HEAD = r"(?:(?<=\s)|^)[-~]\s+(?P<ep>\d{1,4})[a-c]?(?:\s?v(?P<ver>\d+))?"
+_DASH_HEAD = r"(?:(?<=\s)|^)[-~]\s+(?P<ep>\d{1,4})[a-c]?(?:\s?v\d+)?"
 _DASH_EPISODE = re.compile(
     rf"{_DASH_HEAD}(?:(?:\s*[-~]\s*|\+)(?P<last>\d{{1,4}})(?:[a-c]|v\d+)?)?(?![\w.])", re.IGNORECASE
 )
@@ -277,14 +261,11 @@ _GROUP_SEASONS = re.compile(
 )
 _GROUP_YEAR = re.compile(r"(?P<year>(?:19[5-9]|20[0-3])\d)(?:\s*-\s*(?:19|20)\d\d)?")
 _GROUP_FORMAT = re.compile(r"(?P<format>OVA|OAV|OAD|ONA|TVSP|SP|Specials?)\s*(?P<n>\d{0,2})(?:v\d+)?")
-# Bracketed tags that can't be the title of an all-bracket name
-_TAG = re.compile(r"GB|BIG5|CHT|CHS|MP4|MKV|AAC|FLAC|OPUS|Multi[- ]?Subs?|Dual[- ]?Audio", re.IGNORECASE)
 
-# What the release itself is made of, for the trace: checksum, resolution, source, codecs, scene group
+# What the release itself is made of, which is never the title: checksum, source, codecs
 _CRC = re.compile(r"[0-9A-F]{8}", re.IGNORECASE)
 _GLUED_PREFIX = re.compile(r"[^\s\[\]()]+?[.\s]*(?=\[(?P<group>[^\]]+)\][\s.-]*[A-Za-z])")
 _ENCODED = re.compile(r"\bencoded\b|\bripped\b|\bsubbed\b", re.IGNORECASE)
-_RESOLUTION = re.compile(r"\b(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|4K)\b", re.IGNORECASE)
 _SOURCE = re.compile(
     r"\b(?:UHD|Blu-?Ray|BDRip|BDRemux|BD|WEB-?DL|WEB-?Rip|WEB|HDTV|DVD(?:Rip)?|Remux|CAM)\b", re.IGNORECASE
 )
@@ -299,11 +280,7 @@ _TAG_WORDS = re.compile(
     r"|(?:Hard|Soft)subs?|MSubs?|OmeU|OmU|OV|DF|Synchro|VOSTFR|JPN|ESP|simple|CHT|CHS|BIG5|GB|Baha|MP4|MKV",
     re.IGNORECASE,
 )
-_SCENE_GROUP = re.compile(r"[A-Za-z][\w-]*")
-# The right side of "WEB-DL", "Dual-Audio", "MSubs-Group" and the like is no group
-_NOT_A_GROUP = re.compile(r"DL|Rip|Audio|Subs?|bits?|AC-?3|JOC|Dual|Multi|Raws?", re.IGNORECASE)
 _RESOLUTIONS = frozenset({360, 480, 540, 576, 720, 1080, 1440, 2160})
-_MAX_YEAR_LIKE = (1950, 2299)  # "SAC_2045", "Yamato 2202"
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,12 +295,8 @@ class Release:
     media_format: str | None = None  # OVA, ONA, SPECIAL, TV or MOVIE
     absolute: int | None = None  # the number across all seasons, when the name gives it next to the episode's own
     skip: str | None = None  # why the name must not be applied to a list entry
-    # The rest of the release, for the trace
+    # The group and tags are only for the log, where a title taken for one of them shows up
     group: str | None = None
-    crc: str | None = None
-    version: int | None = None
-    resolution: str | None = None
-    source: str | None = None
     tags: tuple[str, ...] = ()
     alt_titles: tuple[str, ...] = ()
     episode_title: str | None = None  # a last resort for the title when the name starts with its episode
@@ -338,7 +311,6 @@ class _Marker:
     end: int
     episode: int | None  # None for a decimal episode
     season: int | None
-    version: int | None
 
 
 @dataclass(slots=True)
@@ -348,7 +320,6 @@ class _Segment:
     title: str = ""
     episode: int | None = None
     marked: bool = False  # the episode came from a marker in the text, not a fallback
-    version: int | None = None
     season: int | None = None
     part: int | None = None
     year: int | None = None
@@ -360,7 +331,7 @@ class _Segment:
     groups: list[str] = field(default_factory=list)
 
 
-_TITLE_MARKS = re.compile(r"([!?]+)\s*$")
+TITLE_MARKS = re.compile(r"([!?]+)\s*$")
 
 
 def fold_title(title: str) -> str:
@@ -369,7 +340,7 @@ def fold_title(title: str) -> str:
 
 
 def _format_of(name: str) -> str:
-    return FORMATS.get(name) or FORMATS[name.upper()]
+    return FORMATS[name.upper()]
 
 
 def _format_word(match: re.Match[str] | None, text: str) -> re.Match[str] | None:
@@ -386,7 +357,8 @@ def _number(value: str) -> int | None:
     return int(value) if value.isdigit() else ROMAN.get(value.upper())
 
 
-def _prepare(name: str) -> str:
+def prepare(name: str) -> str:
+    """The name without its extension, its punctuation and spaces as the patterns expect them."""
     name = unicodedata.normalize("NFKC", name.translate(_TRANSLATION))
     stem, dot, extension = name.rpartition(".")
     if dot and extension.lower() in VIDEO_EXTENSIONS:
@@ -402,8 +374,6 @@ def _prepare(name: str) -> str:
 
 def _unscene(text: str) -> str:
     """Dots separate words in scene names ("Clannad.2007.S01E01"), but not in "Dr. Stone"."""
-    if text.count(".") < 2:
-        return text
     return re.sub(r"\S+", lambda m: m.group().replace(".", " ") if m.group().count(".") >= 2 else m.group(), text)
 
 
@@ -416,7 +386,7 @@ def _extract_groups(text: str) -> tuple[str, list[str], str | None]:
     text = text.strip()
     release_group = None
     # "EvoBot.[Group] Title", "37 [Group] Title": something glued before the group is no part of the name
-    if (glued := _GLUED_PREFIX.match(text)) and _classify([glued["group"]])["titles"]:
+    if (glued := _GLUED_PREFIX.match(text)) and _classify([glued["group"].strip()])["titles"]:
         text = text[glued.end() :]
     if text.startswith("["):
         # "[Mites[ Title": a "[" followed by a space is a typo for "]"
@@ -426,12 +396,12 @@ def _extract_groups(text: str) -> tuple[str, list[str], str | None]:
             first = m["group"].strip()
             if not (_BRACKETED_EPISODE.fullmatch(first) or _GROUP_SEASON_EPISODE.fullmatch(first)):
                 release_group, text = first or None, text[m.end() :]
-    elif (broken := re.match(r"\s*\]?([^\[\]]+)\]", text)) and "[" not in text[: broken.end()]:
+    elif broken := re.match(r"\s*\]?([^\[\]]+)\]", text):
         release_group, text = broken[1].strip() or None, text[broken.end() :]  # "]group] Title"
     groups: list[str] = []
 
     def take(match: re.Match[str]) -> str:
-        groups.append(match.group()[1:-1])
+        groups.append(match.group()[1:-1].strip())
         return _GAP
 
     while (replaced := _BRACKET.sub(take, text)) != text:
@@ -454,7 +424,7 @@ def _dash_match(text: str) -> re.Match[str] | None:
             and rest[0] not in f"{_GAP}+"
             and re.search(r"\s", text[match.end("ep") : match.start("last")])
         ):
-            match = _DASH_SINGLE.match(text, match.start()) or match  # ruff: ignore[redefined-loop-name]
+            match = _DASH_SINGLE.match(text, match.start())  # ruff: ignore[redefined-loop-name]
             rest = text[match.end() :].lstrip()
         # "- 3-nen Z-gumi - 02": a hyphen glued to a word goes on with the title
         matches.append((match, not rest or rest[0] in f"{_GAP}+" or (rest[0] in "-~" and not rest[1:2].isalpha())))
@@ -482,24 +452,26 @@ def _find_marker(text: str) -> _Marker | None:
         match.end(),
         None if values.get("dec") else int(values.get("last") or values["ep"]),
         int(values["season"]) if values.get("season") else None,
-        int(values["ver"]) if values.get("ver") else None,
     )
 
 
+def _only_tags(text: str) -> bool:
+    return not re.sub(r"[\W_]", "", _TAG_WORDS.sub("", text))
+
+
 def _classify(groups: list[str]) -> dict[str, list[str]]:
-    """Sort bracketed groups into what they are, for the trace and the release's tags."""
+    """Sort bracketed groups into what they are, which tells the title's from the rest."""
     kinds: dict[str, list[str]] = {"crc": [], "tech": [], "tags": [], "titles": [], "other": []}
-    for group in (group.strip() for group in groups):
+    for group in groups:
         if _CRC.fullmatch(group):
             kind = "crc"
         elif _GROUP_SEASONS.match(group) or any(
-            p.fullmatch(group)
-            for p in (_GROUP_YEAR, _GROUP_SEASON, _GROUP_FORMAT, _BRACKETED_EPISODE, _GROUP_SEASON_EPISODE)
+            p.fullmatch(group) for p in (_GROUP_SEASON, _GROUP_FORMAT, _BRACKETED_EPISODE, _GROUP_SEASON_EPISODE)
         ):
             kind = "other"
-        elif any(p.search(group) for p in (_TECH, _RESOLUTION, _SOURCE, _CODEC)):
+        elif any(p.search(group) for p in (_TECH, _SOURCE, _CODEC)):
             kind = "tech"
-        elif not re.sub(r"[\W_]", "", _TAG_WORDS.sub("", group)):
+        elif _only_tags(group):
             kind = "tags"
         else:
             kind = "titles"
@@ -507,19 +479,8 @@ def _classify(groups: list[str]) -> dict[str, list[str]]:
     return kinds
 
 
-def _scene_group(free: str) -> str | None:
-    """The group of a scene name, after the last dash of the technical tail: "H.264-GRP"."""
-    if not (tech := _TECH.search(free)):
-        return None
-    tail = re.split(rf"\s+[|/]\s+|{_GAP}", free[tech.start() :])[0].split()
-    _, dash, group = tail[-1].partition("-") if tail else ("", "", "")
-    if dash and _SCENE_GROUP.fullmatch(group) and not (_NOT_A_GROUP.fullmatch(group) or _TECH.fullmatch(group)):
-        return group
-    return None
-
-
 def _year_like(value: int) -> bool:
-    return _MAX_YEAR_LIKE[0] <= value <= _MAX_YEAR_LIKE[1]
+    return 1950 <= value <= 2299  # "SAC_2045", "Yamato 2202"
 
 
 def _bare_episode(match: re.Match[str]) -> int | None:
@@ -529,9 +490,7 @@ def _bare_episode(match: re.Match[str]) -> int | None:
 
 def _group_episode(groups: list[str]) -> int | None:
     for group in groups:
-        if (match := _BRACKETED_EPISODE.fullmatch(group.strip())) and (
-            episode := _bare_episode(match)
-        ) is not None:
+        if (match := _BRACKETED_EPISODE.fullmatch(group)) and (episode := _bare_episode(match)) is not None:
             return episode
     return None
 
@@ -575,24 +534,19 @@ def _clean_title(text: str) -> str:
     return _TRAILING.sub("", title)
 
 
-def _kept_groups(region: str, groups: list[str]) -> set[int]:
+def _kept_groups(region: str, positions: list[int], groups: list[str]) -> set[int]:
     """The brackets that belong to the title: attached to a word ("Mezzo(DSA)") or followed by more of it."""
     kept = set()
-    positions = [i for i, char in enumerate(region) if char == _GAP]
     for index, position in enumerate(positions):
-        if index >= len(groups) or not _classify([groups[index]])["titles"]:
+        if not _classify([groups[index]])["titles"]:
             continue
         end = positions[index + 1] if index + 1 < len(positions) else len(region)
         after = region[position + 1 : end].strip(_LEADING)
         # "Nekomonogatari (Kuro) 01": a lone word before the episode tells two shows apart
-        lone_word = re.fullmatch(r"[A-Za-z]+", groups[index].strip()) and re.match(r"\d{1,4}\b", after)
+        lone_word = re.fullmatch(r"[A-Za-z]+", groups[index]) and re.match(r"\d{1,4}\b", after)
         if (
             region[position - 1 : position].isalnum()
-            or (
-                _LATIN.match(after)
-                and re.sub(r"[\W_]", "", _TAG_WORDS.sub("", after))
-                and not _GROUP_FORMAT.fullmatch(after.strip())
-            )
+            or (_LATIN.match(after) and not _only_tags(after) and not _GROUP_FORMAT.fullmatch(after.strip()))
             or lone_word
         ):
             kept.add(index)
@@ -616,35 +570,29 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
         or _EXTRA_TAIL.search(text)
         or _EXTRA_PHRASE.search(region)
         or any(
-            _EXTRA.search(group) or _EXTRA_GROUP.fullmatch(group.strip()) or _EXTRA_GROUP_WORD.search(group)
+            _EXTRA.search(group) or _EXTRA_GROUP.fullmatch(group) or _EXTRA_GROUP_WORD.search(group)
             for group in groups
-            if not _CRC.fullmatch(group.strip())  # "[ED075920]" is no ending
+            if not _CRC.fullmatch(group)  # "[ED075920]" is no ending
         )
     )
     if marker:
-        segment.marked, segment.episode, segment.season, segment.version = (
-            True,
-            marker.episode,
-            marker.season,
-            marker.version,
-        )
+        segment.marked, segment.episode, segment.season = True, marker.episode, marker.season
         if marker.name == "season ova":
             segment.media_format = _format_of(_SEASON_OVA.search(marker.text)["format"])
         log.debug(
-            "    marker: %s %r at %d: episode=%s season=%s version=%s",
+            "    marker: %s %r at %d: episode=%s season=%s",
             marker.name,
             marker.text,
             marker.start,
             marker.episode,
             marker.season,
-            marker.version,
         )
 
     # Where the title stops: the earliest marker, season, part, year, format or bracketed group
     start = len(region) - len(region.lstrip(_LEADING))
     stops = {f"{marker.name} marker" if marker else "end of text": len(region)}
-    kept = _kept_groups(region, groups)
     gaps = [i for i, char in enumerate(region) if char == _GAP]
+    kept = _kept_groups(region, gaps, groups)
     if gap := next((pos for index, pos in enumerate(gaps) if pos >= start and index not in kept), None):
         stops["bracket"] = gap
     if plus := _PLUS.search(region):
@@ -662,7 +610,7 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
         stops["season"] = match.start()
     # "Show II S05E09": a numeral that isn't the marker's season is the title's
     elif (match := _SEASON_ROMAN.search(region)) and segment.season in {None, ROMAN[match["roman"]]}:
-        segment.season = segment.season if segment.season is not None else ROMAN[match["roman"]]
+        segment.season = ROMAN[match["roman"]]
         stops["season"] = roman_at = match.start()
     part_at = None
     if match := _PART.search(region):
@@ -700,24 +648,19 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
         # "Show 01 - Hitagi Crab, Part 1": a part after the episode belongs to the episode's title
         if part_at is not None and part_at > title_end:
             segment.part = None
-            del stops["part"]
         # "Show 02 - East Side Showdown II": and so does a Roman numeral
         if roman_at is not None and roman_at > title_end:
             segment.season = None
-            del stops["season"]
         # "Show 01v2 - Death Race 2010": and so does a year
         if year_at is not None and year_at > title_end > start:
             segment.year = None
-            del stops["year"]
         # "Show (1999) - Greed Island Final 08": the name goes on after its year
         if (
             gap
-            and gap < title_end
-            and _GROUP_YEAR.fullmatch(groups[gaps.index(gap)].strip())
+            and _GROUP_YEAR.fullmatch(groups[gaps.index(gap)])
             and re.match(r"\s*-\s+[^\W\d_]", region[gap + 1 :])
         ):
-            later = next((pos for index, pos in enumerate(gaps) if pos > gap and index not in kept), None)
-            stops["bracket"] = later if later is not None else len(region)
+            stops["bracket"] = next((p for i, p in enumerate(gaps) if p > gap and i not in kept), len(region))
 
     # "Show.S01.BDRip.Group.Ep.22": the episode written after the technical words, which the search above never reads
     if segment.episode is None and not folder and (late := _LATE_EPISODE.search(tail)):
@@ -725,14 +668,11 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
 
     cut = max(start, min(stops.values()))
     log.debug("    title stops: %s -> cut at %d", stops, cut)
-    first = region.count(_GAP, 0, start)
     words = "".join(
-        f" {groups[first + region.count(_GAP, start, start + i)]} "
-        if char == _GAP and first + region.count(_GAP, start, start + i) in kept
-        else char
-        for i, char in enumerate(region[start:cut])
+        f" {groups[gaps.index(i)]} " if char == _GAP and gaps.index(i) in kept else char
+        for i, char in enumerate(region[start:cut], start)
     )
-    segment.marks = m[1] if (m := _TITLE_MARKS.search(words)) else ""
+    segment.marks = m[1] if (m := TITLE_MARKS.search(words)) else ""
     segment.title = _clean_title(words)
     if segment.title.startswith("MS ") and "gundam" in segment.title.casefold().split():
         segment.title = "Mobile Suit " + segment.title[3:]
@@ -763,7 +703,7 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
     ):
         segment.episode_title = _clean_title(rest.split(_GAP, maxsplit=1)[0])
     for group in groups:
-        _read_group(segment, group.strip())
+        _read_group(segment, group)
     return segment
 
 
@@ -791,7 +731,7 @@ def _trailing_episode(region: str, groups: list[str]) -> re.Match[str] | None:
     if len(match["ep"]) > 1:
         return match
     following = region.count(_GAP, 0, match.start())
-    return match if following < len(groups) and _CRC.fullmatch(groups[following].strip()) else None
+    return match if following < len(groups) and _CRC.fullmatch(groups[following]) else None
 
 
 def _fall_back(segment: _Segment, text: str, region: str, format_match: re.Match[str] | None) -> int | None:
@@ -803,7 +743,7 @@ def _fall_back(segment: _Segment, text: str, region: str, format_match: re.Match
     end = None
     if format_match and format_match["n"]:
         segment.episode = int(format_match["last"] or format_match["n"])
-    elif match := next((m for g in segment.groups if (m := _GROUP_SEASON_EPISODE.fullmatch(g.strip()))), None):
+    elif match := next((m for g in segment.groups if (m := _GROUP_SEASON_EPISODE.fullmatch(g))), None):
         segment.season = segment.season if segment.season is not None else int(match["season"] or match["other"])
         segment.episode = int(match["ep"])
         number = _trailing_episode(region, segment.groups)
@@ -862,7 +802,7 @@ def _title_from_groups(groups: list[str]) -> str:
         if (
             (kind == "titles" or (kind == "tech" and len(words.split()) > 3))
             and len(_LATIN.findall(words)) >= 3
-            and not (_TECH.search(words) or _TAG.fullmatch(words) or _ENCODED.search(words))
+            and not (_TECH.search(words) or _only_tags(words) or _ENCODED.search(words))
         ):
             return words
     return ""
@@ -882,7 +822,7 @@ def _strip_season(title: str) -> tuple[str, int | None, int | None]:
 
 def is_extra_folder(name: str) -> bool:
     """Check an ancestor for bonus material without parsing its title or episode."""
-    return bool(_EXTRA_FOLDER.fullmatch(_prepare(_INDEXED.sub("", name)).strip()))
+    return bool(_EXTRA_FOLDER.fullmatch(prepare(_INDEXED.sub("", name)).strip()))
 
 
 def parse_release(name: str, *, folder: bool = False) -> Release:
@@ -896,7 +836,7 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
         Release: Title, episode, season, part, year and format, and why it must be skipped if it must.
     """
     # "01. Season 1 + Special", "02. OVA": the index orders the folders and is no title
-    text = _prepare(_INDEXED.sub("", name) if folder else name)
+    text = prepare(_INDEXED.sub("", name) if folder else name)
     if folder:
         # "Season - 02/" and "11.Season.05/" both name a season, not the show.
         text = re.sub(r"^\s*(?:\d{1,2}\.)?(Season)(?:\s+-\s+|\.)(?=\d)", r"\1 ", text, flags=re.IGNORECASE)
@@ -905,7 +845,6 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
     decimal = bool(_DECIMAL_EPISODE.search(text))
     free, groups, release_group = _extract_groups(_OF_TOTAL.sub(r"\1", _unscene(text)))
     kinds = _classify(groups)
-    release_group = release_group or _scene_group(free)
     log.debug(
         "parse %r (folder=%s)\n  release group: %r\n  prepared: %r\n  free text: %r\n"
         "  brackets: crc=%s tech=%s tags=%s alt titles=%s other=%s",
@@ -960,7 +899,7 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
     absolute = next((s.absolute for s in used if s.absolute is not None), None)
     # A format can sit in a trailing alternative: "... | Title | Other title (S02E00) (OVA 2)"
     media_format = next((s.media_format for s in pool if s.media_format), None) or next(
-        (_format_of(m["format"]) for group in groups if (m := _GROUP_FORMAT.fullmatch(group.strip()))), None
+        (_format_of(m["format"]) for group in groups if (m := _GROUP_FORMAT.fullmatch(group))), None
     )
 
     skip = None
@@ -974,7 +913,6 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
         skip = "a season 0 special"
     elif episode == 0 and media_format is None:  # AniList has no episode 0; "Movie 00" and "OVA 00" name a format
         skip = "a prologue, episode 0"
-    body = text[text.find("]") + 1 :] if release_group and text.lstrip().startswith("[") else text
     release = Release(
         title or None,
         episode,
@@ -985,10 +923,6 @@ def parse_release(name: str, *, folder: bool = False) -> Release:
         absolute,
         skip,
         group=release_group,
-        crc=kinds["crc"][0] if kinds["crc"] else None,
-        version=used[marked].version if used[marked].marked else None,
-        resolution=m.group() if (m := _RESOLUTION.search(body)) else None,
-        source=m.group() if (m := _SOURCE.search(body)) else None,
         tags=tuple(kinds["tags"]),
         alt_titles=tuple(kinds["titles"]),
         episode_title=next((s.episode_title for s in used if s.episode_title), None),

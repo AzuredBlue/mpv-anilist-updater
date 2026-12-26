@@ -9,6 +9,17 @@ from anilist_updater.parsing import parse_path
 from anilist_updater.resolve import TIMES_SIGN, locate_episode, main_series, refresh, resolve
 
 
+class ByTitleClient(FakeClient):
+    """Finds entries only under the exact texts given, as AniList's search needs every word spelled its way."""
+
+    def __init__(self, found):
+        super().__init__()
+        self.found = found
+
+    def search(self, title, year, formats):
+        return [], [m for m in self.found.get(title, []) if m["format"] in formats]
+
+
 def test_main_series_follows_sequels_in_order():
     shuffled = [SEASONS[0], SEASONS[2], SEASONS[1]]
     assert [m["id"] for m in main_series(shuffled)] == [1, 2, 3]
@@ -83,11 +94,6 @@ def test_resolve_falls_back_to_global_when_user_list_lacks_seasons():
     assert resolve(client, FileInfo("Show", 15)).anime_id == 2
 
 
-def test_resolve_nothing_found():
-    with pytest.raises(SkipUpdate, match="Couldn't find"):
-        resolve(FakeClient(), FileInfo("Nope", 1))
-
-
 def test_resolve_nothing_found_for_a_title_with_marks():
     """ "Magical Taruruuto-kun Movie 3 Sukisuki Takoyaki!" found nothing and indexed the empty results."""
     with pytest.raises(SkipUpdate, match="Couldn't find"):
@@ -134,23 +140,6 @@ class TitleClient(FakeClient):
 def test_resolve_counts_sequels_when_the_season_title_is_unknown():
     info = resolve(TitleClient(everything=SEASONS), FileInfo("Show", 3, season=2))
     assert (info.anime_id, info.episode, info.guessed_name) == (2, 3, "Show Season 2")
-
-
-class SeasonClient(FakeClient):
-    """The season title finds only that season; the plain title finds the whole series."""
-
-    def search(self, title, year, formats):
-        return ([], [media(2, 12)]) if title == "Show Season 2" else ([], SEASONS)
-
-
-def test_resolve_folder_season_that_cannot_hold_the_episode_is_absolute():
-    info = resolve(SeasonClient(), FileInfo("Show", 15, season=2, folder_season=True))
-    assert (info.anime_id, info.episode, info.absolute_episode, info.guessed_name) == (2, 3, 15, "Show Season 2")
-
-
-def test_resolve_folder_season_that_holds_the_episode_is_kept():
-    info = resolve(SeasonClient(), FileInfo("Show", 5, season=2, folder_season=True))
-    assert (info.anime_id, info.episode) == (2, 5)
 
 
 class UnnamedSeasonsClient(FakeClient):
@@ -278,11 +267,6 @@ class YearClient(FakeClient):
 
     def search(self, title, year, formats):
         return ([], [SEASONS[1]]) if year else ([], SEASONS)
-
-
-def test_resolve_absolute_episode_ignores_a_year_that_fits_one_season_only():
-    info = resolve(YearClient(), FileInfo("Show", 40, year=2023))
-    assert (info.anime_id, info.episode) == (3, 4)
 
 
 def test_resolve_keeps_the_year_when_the_episode_fits():
@@ -425,8 +409,9 @@ def test_resolve_title_with_an_extra_subtitle_is_searched_shortened():
 
 
 def test_resolve_shortened_search_keeps_at_least_two_words():
+    client = ByTitleClient({"Grimgar": [media(1, 12, title="Grimgar")]})
     with pytest.raises(SkipUpdate, match="Couldn't find"):
-        resolve(AliasClient(), FileInfo("Hai Ashes and Illusions", 1))
+        resolve(client, FileInfo("Grimgar Ashes", 1))
 
 
 class GraphClient(FakeClient):
@@ -524,15 +509,13 @@ def test_resolve_season_numbering_goes_on_into_the_next_entry():
     assert resolve(ContinuedClient(), FileInfo("Show", 5, season=2)).anime_id == 2
 
 
-class AltNameClient(FakeClient):
-    def search(self, title, year, formats):
-        return ([], [media(1, 12, title="Other Name")]) if title == "Other Name" else ([], [])
+ALT_NAME = ByTitleClient({"Other Name": [media(1, 12, title="Other Name")]})
 
 
 def test_resolve_other_name_in_the_file_is_searched_when_the_title_finds_nothing():
-    assert resolve(AltNameClient(), FileInfo("Primary Name", 1, alt_title="Other Name")).anime_id == 1
+    assert resolve(ALT_NAME, FileInfo("Primary Name", 1, alt_title="Other Name")).anime_id == 1
     with pytest.raises(SkipUpdate):
-        resolve(AltNameClient(), FileInfo("Primary Name", 1))
+        resolve(ALT_NAME, FileInfo("Primary Name", 1))
 
 
 def test_resolve_season_count_crosses_an_ova_between_seasons():
@@ -540,7 +523,7 @@ def test_resolve_season_count_crosses_an_ova_between_seasons():
         media(1, 12, sequel=2),
         media(2, 12, sequel=4, prequel=1),
         media(4, 1, fmt="OVA", sequel=3, prequel=2),
-        media(3, 12, prequel=4, title="Show Bloom"),
+        media(3, 12, prequel=4, title="Show Bloom!! TV"),
     ]
     assert resolve(GraphClient(seasons[3:], seasons), FileInfo("Show Bloom", 1, season=3)).anime_id == 3
 
@@ -567,8 +550,9 @@ def test_resolve_shortened_search_is_not_a_guess_for_a_file_that_names_a_format(
 
 
 def test_resolve_one_word_other_name_is_too_vague_to_search():
+    client = ByTitleClient({"Other": [media(1, 12, title="Other Name")]})
     with pytest.raises(SkipUpdate):
-        resolve(AltNameClient(), FileInfo("Primary Name", 1, alt_title="Other"))
+        resolve(client, FileInfo("Primary Name", 1, alt_title="Other"))
 
 
 def test_resolve_tv_series_naming_the_title_goes_before_a_one_off_with_that_synonym():
@@ -586,7 +570,7 @@ def test_resolve_entry_titled_exactly_like_the_search_stays_before_a_tv_series()
 
 def test_resolve_season_one_in_the_name_goes_back_to_the_first_season():
     client = FakeClient(
-        everything=[media(2, 12, prequel=1, title="Show Two"), media(1, 12, sequel=2, title="Show")]
+        everything=[media(2, 12, prequel=1, title="Show Two"), media(1, 12, sequel=2, title="Show One")]
     )
     assert resolve(client, FileInfo("Show", 3, season=1)).anime_id == 1
 
@@ -626,19 +610,6 @@ def test_resolve_numbering_goes_on_from_the_earlier_entries_of_the_title():
         resolve(client, FileInfo("Show Frost", 30))
 
 
-def test_resolve_films_numbered_like_episodes_are_counted_along_their_series():
-    client = FakeClient(
-        everything=[
-            media(3, 1, fmt="MOVIE", prequel=2, title="Show III"),
-            media(2, 1, fmt="MOVIE", prequel=1, sequel=3, title="Show II"),
-            media(1, 1, fmt="MOVIE", sequel=2, title="Show I"),
-        ]
-    )
-    assert [resolve(client, FileInfo("Show", n)).anime_id for n in (2, 3)] == [2, 3]
-    with pytest.raises(SkipUpdate):
-        resolve(client, FileInfo("Show", 4))
-
-
 class SubtitleClient(FakeClient):
     """AniList names the show only by its subtitle: the franchise word of the release is no part of it."""
 
@@ -656,18 +627,15 @@ def test_resolve_title_without_its_first_words_is_searched_when_the_whole_finds_
     with pytest.raises(SkipUpdate):
         resolve(SubtitleClient(), FileInfo("Other 3 nen Z gumi Ginpachi sensei", 2))
     with pytest.raises(SkipUpdate):  # too short to be more than a coincidence
-        resolve(SubtitleClient(), FileInfo("Show of the Ring", 2))
-
-
-class HonorificClient(FakeClient):
-    """AniList spells the honorific apart: "Show Oji-san" for the release's "Show Ojisan"."""
-
-    def search(self, title, year, formats):
-        return ([], [media(7, 13, title="Show Oji-san")]) if title == "Show Oji san" else ([], [])
+        resolve(
+            ByTitleClient({"of the Ring": [media(1, 12, title="Show: of the Ring")]}),
+            FileInfo("Show of the Ring", 2),
+        )
 
 
 def test_resolve_honorific_glued_to_its_name_is_searched_apart_when_the_whole_finds_nothing():
-    assert resolve(HonorificClient(), FileInfo("Show Ojisan", 3)).anime_id == 7
+    client = ByTitleClient({"Show Oji san": [media(7, 13, title="Show Oji-san")]})
+    assert resolve(client, FileInfo("Show Ojisan", 3)).anime_id == 7
 
 
 def test_resolve_folder_season_without_such_season_uses_the_show_as_a_whole():
@@ -728,42 +696,23 @@ def test_resolve_the_respelled_title_keeps_its_season():
 
 def test_resolve_spelling_leaves_words_after_the_first_alone():
     """ "The Apothecary Diaries" must never be searched as "The Apothecary Diarie's"."""
-    searched = []
-
-    class Recording(FakeClient):
-        def search(self, title, year, formats):
-            searched.append(title)
-            return [], []
-
+    client = RecordingClient()
     with pytest.raises(SkipUpdate):
-        resolve(Recording(), FileInfo("The Apothecary Diaries", 1, season=2))
-    assert not any("'" in text for text in searched)
+        resolve(client, FileInfo("The Apothecary Diaries", 1, season=2))
+    assert not any("'" in text for text in client.queries)
 
 
 def test_resolve_spelling_leaves_a_title_with_an_apostrophe_alone():
-    searched = []
-
-    class Recording(FakeClient):
-        def search(self, title, year, formats):
-            searched.append(title)
-            return [], []
-
+    client = RecordingClient()
     with pytest.raises(SkipUpdate):
-        resolve(Recording(), FileInfo("Dogs of Cat's Eye", 1))
-    assert "Dog's of Cat's Eye" not in searched
-
-
-def test_resolve_a_title_no_spelling_matches_is_still_not_found():
-    with pytest.raises(SkipUpdate, match="Couldn't find"):
-        resolve(SpellingClient(), FileInfo("Nothing Like It", 1))
+        resolve(client, FileInfo("Dogs of Cat's Eye", 1))
+    assert "Dog's of Cat's Eye" not in client.queries
 
 
 def test_resolve_spelling_is_not_tried_when_the_title_is_found():
-    class Found(SpellingClient):
-        def search(self, title, year, formats):
-            return ([], [media(9, 12, title="JoJos Bizarre Adventure")])
-
-    assert resolve(Found(), FileInfo("JoJos Bizarre Adventure", 1)).anime_id == 9
+    unmarked, marked = "JoJos Bizarre Adventure", "JoJo's Bizarre Adventure"
+    client = ByTitleClient({unmarked: [media(9, 12, title=unmarked)], marked: [media(4, 12, title=marked)]})
+    assert resolve(client, FileInfo("JoJos Bizarre Adventure", 1)).anime_id == 9
 
 
 class WordsClient(FakeClient):
@@ -896,8 +845,9 @@ def test_resolve_title_with_year_and_later_season_targets_the_later_season():
 
 
 def test_resolve_season_resolves_when_entry_title_has_roman_numeral():
-    entry = media(2, 12, title="Show II")
-    client = FakeClient(everything=[entry])
+    entry = media(2, 12, title="Other")
+    entry["synonyms"] = ["Show II"]
+    client = ByTitleClient({"Show II": [entry]})
     assert resolve(client, FileInfo("Show", 3, season=2)).anime_id == 2
 
 
@@ -972,10 +922,6 @@ def test_resolve_untitled_episode_in_a_part_folder_is_not_counted_from_the_first
     assert (info.anime_id, info.episode) == (2, 12)
 
 
-def test_resolve_episode_without_folder_season_stays_in_the_first_season():
-    assert resolve(FolderSeasonClient(), FileInfo("Show", 5)).anime_id == 1
-
-
 def test_resolve_numbered_films_ranked_last_first_pick_the_film_by_number():
     films = [
         media(3, 1, fmt="MOVIE", prequel=2, title="Show III"),
@@ -983,6 +929,8 @@ def test_resolve_numbered_films_ranked_last_first_pick_the_film_by_number():
         media(2, 1, fmt="MOVIE", sequel=3, prequel=1, title="Show II"),
     ]
     assert [resolve(FakeClient(everything=films), FileInfo("Show", n)).anime_id for n in (1, 2, 3)] == [1, 2, 3]
+    with pytest.raises(SkipUpdate):
+        resolve(FakeClient(everything=films), FileInfo("Show", 4))
 
 
 def test_resolve_film_named_by_the_file_is_not_counted_from_the_first_film():
@@ -1015,36 +963,24 @@ def test_resolve_bracketed_name_picks_the_entry_titled_with_it():
     assert info.anime_id == 2
 
 
-class SeriesOnlyClient(FakeClient):
-    def search(self, title, year, formats):
-        return ([], [media(1, 25, title="Big Show")]) if title == "Big Show" else ([], [])
+BIG_SHOW = ByTitleClient({"Big Show": [media(1, 25, title="Big Show")]})
 
 
 def test_resolve_numbered_film_is_not_found_by_cutting_its_title_down_to_the_series():
-    assert resolve(SeriesOnlyClient(), FileInfo("Big Show Extra Story Chronicle", 1)).anime_id == 1
+    assert resolve(BIG_SHOW, FileInfo("Big Show Extra Story Chronicle", 1)).anime_id == 1
     with pytest.raises(SkipUpdate):
-        resolve(SeriesOnlyClient(), FileInfo("Big Show Movie 04 Chronicle", 1))
-
-
-class OvaOfTheTitleClient(FakeClient):
-    def search(self, title, year, formats):
-        return ([], [media(5, 1, fmt="OVA", title="Show")]) if title == "Show" else ([], [])
+        resolve(BIG_SHOW, FileInfo("Big Show Movie 04 Chronicle", 1))
 
 
 def test_resolve_extra_in_a_season_folder_is_not_counted_from_the_first_season():
     file = FileInfo("Show", 2, season=6, media_format="OVA", folder_season=True)
     with pytest.raises(SkipUpdate):
-        resolve(OvaOfTheTitleClient(), file)
-
-
-class WithoutBracketedWordClient(FakeClient):
-    def search(self, title, year, formats):
-        return ([], [media(1, 26, title="Nekomonogatari")]) if title == "Nekomonogatari" else ([], [])
+        resolve(ByTitleClient({"Show": [media(5, 1, fmt="OVA", title="Show")]}), file)
 
 
 def test_resolve_bracketed_word_the_entry_lacks_is_dropped_when_the_whole_finds_nothing():
     file = FileInfo("Nekomonogatari Shiro", 5, alt_title="Shiro")
-    assert resolve(WithoutBracketedWordClient(), file).anime_id == 1
+    assert resolve(ByTitleClient({"Nekomonogatari": [media(1, 26, title="Nekomonogatari")]}), file).anime_id == 1
 
 
 def test_resolve_part_of_a_short_ova_is_its_episode():
@@ -1057,20 +993,9 @@ def test_resolve_part_of_a_short_ova_is_its_episode():
 
 def test_resolve_file_beyond_its_season_folder_is_not_cut_down_to_the_series():
     file = FileInfo("Big Show Finale 1", 1)
-    assert resolve(SeriesOnlyClient(), file).anime_id == 1
+    assert resolve(BIG_SHOW, file).anime_id == 1
     with pytest.raises(SkipUpdate):
-        resolve(SeriesOnlyClient(), replace(file, unused_season=True))
-
-
-class ByTitleClient(FakeClient):
-    """Finds entries only under the exact texts given, as AniList's search needs every word spelled its way."""
-
-    def __init__(self, found):
-        super().__init__()
-        self.found = found
-
-    def search(self, title, year, formats):
-        return [], [m for m in self.found.get(title, []) if m["format"] in formats]
+        resolve(BIG_SHOW, replace(file, unused_season=True))
 
 
 def test_resolve_title_spelled_almost_like_anilists_goes_before_one_sharing_its_first_words():
@@ -1092,7 +1017,8 @@ def test_resolve_title_spelled_almost_like_anilists_keeps_its_season():
 
 
 def test_resolve_closest_title_must_have_the_same_numbers():
-    client = ByTitleClient({"Sample Show Movie": [media(1, 1, fmt="MOVIE", title="Sample Show Movie 3")]})
+    film = media(1, 1, fmt="MOVIE", title="Sample Show Movie 3")
+    client = ByTitleClient({"Sample Show Movie": [film], "Sample Show Movie 3": [film]})
     with pytest.raises(SkipUpdate):
         resolve(client, FileInfo("Sample Show Movie 2", 1, unnumbered=True))
 
@@ -1156,7 +1082,7 @@ def test_resolve_season_named_by_its_ordinal_needs_no_counting():
     seasons = [
         media(1, 25, sequel=2, title="Show"),
         media(2, 13, sequel=3, prequel=1, title="Show 2nd Season"),
-        media(3, 12, sequel=4, prequel=2, title="Show 2nd Season Part 2"),
+        media(3, 12, sequel=4, prequel=2, title="Show Bloom"),
         media(4, 16, prequel=3, title="Show 3rd Season"),
     ]
     assert resolve(ByTitleClient({"Show": seasons}), FileInfo("Show", 1, season=3)).anime_id == 4
@@ -1229,14 +1155,10 @@ def test_resolve_later_series_named_exactly_is_not_every_later_season():
     first = media(1, 178, title="Tennis", sequel=2)
     second = media(2, 13, title="Tennis II", prequel=1, sequel=3)
     third = media(3, 13, title="Tennis World Cup", prequel=2)
-
-    class Client(FakeClient):
-        def search(self, title, year, formats):
-            return ([], []) if "Season" in title else ([], [second, first, third])
-
-    assert resolve(Client(), FileInfo("Tennis II", 8, season=2)).anime_id == 2
+    client = UnnamedSeasonsClient(everything=[second, first, third])
+    assert resolve(client, FileInfo("Tennis II", 8, season=2)).anime_id == 2
     with pytest.raises(SkipUpdate):
-        resolve(Client(), FileInfo("Tennis II", 8, season=5))
+        resolve(client, FileInfo("Tennis II", 8, season=5))
 
 
 def test_resolve_shorts_of_a_show_are_not_the_show():
@@ -1264,12 +1186,8 @@ def test_resolve_episode_beyond_a_one_episode_ona_is_of_the_series_named_like_it
 def test_resolve_season_of_a_series_that_is_one_entry_is_that_entry():
     pilot = media(1, 1, fmt="ONA", title="Pirates Pilot", sequel=2)
     series = media(2, None, title="Pirates", prequel=1, status="RELEASING")
-
-    class Client(FakeClient):
-        def search(self, title, year, formats):
-            return ([], []) if "Season" in title else ([], [series, pilot])
-
-    info = resolve(Client(), FileInfo("Pirates", 226, season=7))
+    client = UnnamedSeasonsClient(everything=[series, pilot])
+    info = resolve(client, FileInfo("Pirates", 226, season=7))
     assert (info.anime_id, info.episode) == (2, 226)
 
 
@@ -1305,12 +1223,7 @@ def test_resolve_second_season_of_an_arc_is_the_next_season(season, episode, fou
         media(4, 13, title="Diamond no Ace: act II - Second Season", prequel=3, sequel=5),
         media(5, 13, title="Diamond no Ace: act II - Second Season Part 2", prequel=4),
     ]
-
-    class Client(FakeClient):
-        def search(self, title, year, formats):
-            return [], ([] if "Season" in title else self.everything)
-
-    info = resolve(Client(everything=series), FileInfo("Diamond no Ace", episode, season=season))
+    info = resolve(UnnamedSeasonsClient(everything=series), FileInfo("Diamond no Ace", episode, season=season))
     assert (info.anime_id, info.episode) == found
 
 

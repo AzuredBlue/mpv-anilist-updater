@@ -51,6 +51,9 @@ class FakeClient:
     def search(self, title, year, formats):
         return self.user, self.everything
 
+    def related(self, ids):
+        return {}
+
     def media_by_id(self, anime_id):
         if anime_id not in self.by_id:
             raise SkipUpdate("missing")

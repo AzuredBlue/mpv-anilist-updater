@@ -271,7 +271,7 @@ class Cache:
 
     def put(self, filepath: str, info: AnimeInfo, *, corrected: bool = False) -> None:
         """Store `info` for the file's directory; once corrected, an entry stays corrected and isn't replaced."""
-        if info.anime_id is None or info.episode is None:
+        if info.anime_id is None:
             return
         key, offset = _key(filepath, info.guessed_name), info.absolute_episode - info.episode
         if corrected:
@@ -364,13 +364,12 @@ class Pending:
                 info = AnimeInfo.from_dict(raw.get("info"))
             except (ValueError, TypeError, AttributeError):
                 continue
-            if info is None or info.anime_id is not None:
-                items.append((raw["path"], info))
+            items.append((raw["path"], info))
         return items
 
     def add(self, path: str, info: AnimeInfo | None) -> None:
         """Queue an update; the same one twice is kept once. A failed write raises, as the update would be lost."""
-        item = json.loads(json.dumps(self._item(path, info)))
+        item = self._item(path, info)
         with self._locked():
             items = self._read(replacing=True)
             if item not in items:
@@ -378,7 +377,7 @@ class Pending:
 
     def remove(self, path: str, info: AnimeInfo | None) -> None:
         """Forget a queued update once it is done; a failed write only means it is tried again."""
-        item = json.loads(json.dumps(self._item(path, info)))
+        item = self._item(path, info)
         with self._locked():
             try:
                 items = self._read()

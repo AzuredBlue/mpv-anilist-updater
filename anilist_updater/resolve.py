@@ -10,9 +10,9 @@ from itertools import takewhile
 from typing import Any
 
 from .api import AniListClient, media_title
-from .errors import AniListError, SkipUpdate
+from .errors import SkipUpdate
 from .models import AnimeInfo, FileInfo, Status
-from .release import fold_title
+from .release import ROMAN, TITLE_MARKS, fold_title
 
 log = logging.getLogger(__name__)
 
@@ -95,9 +95,7 @@ def _has_words(media: Media, text: str) -> bool:
 
 
 def _has_marks(media: Media, marks: str) -> bool:
-    return any(
-        (m := re.search(r"([!?]+)\s*$", name)) and m[1] == marks for name in media["title"].values() if name
-    )
+    return any((m := TITLE_MARKS.search(name)) and m[1] == marks for name in media["title"].values() if name)
 
 
 def _has_phrase(media: Media, text: str) -> bool:
@@ -114,6 +112,10 @@ def _only_shorts(pool: list[Media], title: str) -> list[Media]:
     """The entries that also carry the title's "Omake Shorts", so that a show's shorts never count as the show."""
     words = _SHORTS_WORDS.findall(title)
     return [m for m in pool if all(_has_phrase(m, word) for word in words)]
+
+
+def _to_front(pool: list[Media], first: Media | None) -> list[Media]:
+    return [first, *(m for m in pool if m is not first)] if first else pool
 
 
 def _choose(
@@ -134,15 +136,11 @@ def _choose(
         and max(_score(m, title) for m in everything) > max(_score(m, title) for m in user_list)
     ):
         pool = everything
-    best = max(pool, key=lambda m: _score(m, title), default=None)
-    if best and _score(best, title) > _score(pool[0], title):
-        pool = [best, *(m for m in pool if m is not best)]
-    if pool and marks and not _has_marks(pool[0], marks):
-        same = next((m for m in pool if _score(m, title) == _score(pool[0], title) and _has_marks(m, marks)), None)
-        pool = [same, *(m for m in pool if m is not same)] if same else pool
-    tv = next((m for m in pool if m["format"] in TV_FORMATS and _score(m, title)), None)
-    if series and tv and pool[0]["format"] not in TV_FORMATS and _score(pool[0], title) < EXACT:
-        return [tv, *(m for m in pool if m is not tv)]
+    pool = _to_front(pool, max(pool, key=lambda m: _score(m, title), default=None))
+    same = (m for m in pool if _score(m, title) == _score(pool[0], title) and _has_marks(m, marks))
+    pool = _to_front(pool, next(same, None))
+    if series and pool and _score(pool[0], title) < EXACT:
+        pool = _to_front(pool, next((m for m in pool if m["format"] in TV_FORMATS and _score(m, title)), None))
     return pool
 
 
@@ -155,20 +153,14 @@ class _Graph(UserDict[int, Media]):
 
     def load(self, ids: list[int]) -> None:
         if self.fetch and (missing := [i for i in ids if i not in self]):
-            try:
-                # An announced sequel has no episodes yet, and the searches leave it out too
-                found = self.fetch(missing)
-                self.update({i: m for i, m in found.items() if m.get("status") != "NOT_YET_RELEASED"})
-            except AniListError as error:
-                if error.retryable:
-                    raise
-                log.info("Couldn't fetch related entries: %s", error)
+            # An announced sequel has no episodes yet, and the searches leave it out too
+            found = self.fetch(missing)
+            self.update({i: m for i, m in found.items() if m.get("status") != "NOT_YET_RELEASED"})
 
 
-def _related(media: Media, relation: str, by_id: dict[int, Media]) -> list[Media]:
+def _related(media: Media, relation: str, by_id: _Graph) -> list[Media]:
     ids = [e["node"]["id"] for e in media.get("relations", {}).get("edges", []) if e["relationType"] == relation]
-    if isinstance(by_id, _Graph):
-        by_id.load(ids)
+    by_id.load(ids)
     return [by_id[i] for i in ids if i in by_id]
 
 
@@ -181,12 +173,10 @@ def _sole_prequels(media: Media, graph: _Graph) -> Iterator[Media]:
         yield cursor
 
 
-def _loses_marks(media: Media, by_id: dict[int, Media], marks: str) -> bool:
+def _loses_marks(media: Media, by_id: _Graph, marks: str) -> bool:
     """Whether going back from this season would leave the title's "!!" behind ("K-ON!!" before "K-ON!")."""
     prequels = _related(media, "PREQUEL", by_id)
-    return bool(
-        marks and prequels and _has_marks(media, marks) and not any(_has_marks(p, marks) for p in prequels)
-    )
+    return bool(prequels) and _has_marks(media, marks) and not any(_has_marks(p, marks) for p in prequels)
 
 
 def _watching(media: Media) -> bool:
@@ -195,7 +185,7 @@ def _watching(media: Media) -> bool:
 
 def _first_season(
     node: Media,
-    by_id: dict[int, Media],
+    by_id: _Graph,
     title: str,
     formats: set[str],
     stop: Callable[[Media], bool] | None = None,
@@ -227,7 +217,7 @@ def _next_sequel(sequels: list[Media], title: str | None, formats: set[str]) -> 
     """
     seasons = [s for s in sequels if s["format"] in formats]
     if not seasons:
-        return sequels[0]
+        return sequels[0] if sequels else None
     if len(seasons) > 1 and title:
         seasons = [s for s in seasons if _names(s, title)] or seasons
     return seasons[0] if len(seasons) == 1 else None
@@ -267,17 +257,8 @@ def main_series(
 
     series = [node]
     visited = {node["id"]}
-    while True:
-        sequels = _related(node, "SEQUEL", by_id)
-        if not sequels:
-            break
-
-        sequel = _next_sequel(sequels, title, formats)
-        if sequel is None or sequel["id"] in visited:
-            break
-        visited.add(sequel["id"])
-
-        node = by_id[sequel["id"]]
+    while (node := _next_sequel(_related(node, "SEQUEL", by_id), title, formats)) and node["id"] not in visited:
+        visited.add(node["id"])
         if node["format"] in formats:
             series.append(node)
     return series
@@ -316,13 +297,12 @@ def _to_info(media: Media, episode: int, file: FileInfo) -> AnimeInfo:
 
 
 _SPELLED = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
-_ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
 
 
 def _season_bases(media: Media, number: int) -> list[str]:
     """The entry's names without that season ("Show" for "Show 2nd Season" or "Show II"), of those that name it."""
     ordinals = "|".join([rf"{number}(?:st|nd|rd|th)", *_SPELLED[number - 1 : number]])
-    ends = "|".join([str(number), *_ROMAN[number - 1 : number]])
+    ends = "|".join([str(number), *list(ROMAN)[number - 1 : number]])
     season = re.compile(
         rf"\b(?:(?:{ordinals}) (?:Season|Stage)|Season {number}|S{number})\b|\s(?:{ends})\s*$", re.IGNORECASE
     )
@@ -385,15 +365,15 @@ def _nth_season(
     for pool in client.search(file.title, file.year, formats):
         # A title that is the exact name of a later season ("Show Arc" S03) needs no counting, but one the search
         # found numbers its own seasons ("Bleach: Thousand-Year Blood War" S02)
-        graph = _Graph(pool, _fetcher(client))
+        graph = _Graph(pool, client.related)
         named = next((m for m in pool if _score(m, file.title) == EXACT and _depth(m, graph) > 1), None)
         if named and file.episode <= (named.get("episodes") or file.episode):
             # "The Prince of Tennis II" goes on into other entries, so it is no S05; "One Piece" holds all its seasons
             earlier = not found and _depth(named, graph) < number
-            if not (earlier and len(main_series(pool, None, _fetcher(client), named) or []) > 1):
+            if not (earlier and len(main_series(pool, None, client.related, named) or []) > 1):
                 return None if found else _to_info(named, file.episode, file)
         # Counted from the first season named like the title, whichever one the search ranks first
-        seasons = main_series(pool, file.title, _fetcher(client)) or []
+        seasons = main_series(pool, file.title, client.related) or []
         listed = _listed_seasons(seasons)
         # Some count every entry ("Mushishi Zoku Shou 2" as S03)
         group = listed[number - 1] if len(listed) >= number else seasons[number - 1 : number]
@@ -415,10 +395,6 @@ def _nth_season(
     return None
 
 
-def _fetcher(client: AniListClient) -> Callable[[list[int]], dict[int, Media]] | None:
-    return getattr(client, "related", None)
-
-
 def _formats(file: FileInfo) -> list[str]:
     if file.media_format == "TV":
         return ["TV", "TV_SHORT"]
@@ -430,6 +406,17 @@ def _first(results: list[Media], file: FileInfo) -> Media:
     if (file.season or 0) > 1 and not (file.part or file.media_format):
         return next((m for m in results if m["format"] in SEASON_FORMATS), results[0])
     return results[0]
+
+
+def _retry(
+    client: AniListClient, file: FileInfo, changed: FileInfo, formats: list[str] | None = None
+) -> AnimeInfo | None:
+    """What the changed file resolves to, under the original's name."""
+    try:
+        info = _resolve_title(client, changed, formats) if formats else resolve(client, changed)
+    except SkipUpdate:
+        return None
+    return replace(info, guessed_name=file.query)
 
 
 def _number_in_title(client: AniListClient, file: FileInfo) -> AnimeInfo | None:
@@ -453,32 +440,20 @@ def _absolute_from_base(client: AniListClient, file: FileInfo) -> AnimeInfo | No
     if not file.folder_season or file.query == file.title or file.media_format:
         return None
     log.info("Episode %s doesn't fit %s, trying the title without its folder season", file.episode, file.query)
-    try:
-        info = resolve(client, replace(file, season=None, part=None, folder_season=False))
-    except SkipUpdate:
-        return None
-    return replace(info, guessed_name=file.query) if info.episode != file.episode else None
+    info = _without_folder_season(client, file)
+    return info if info and info.episode != file.episode else None
 
 
 def _without_folder_season(client: AniListClient, file: FileInfo) -> AnimeInfo | None:
     """The whole show, for a season folder AniList has no entry for ("Rurouni Kenshin S02/" holds all 94 episodes)."""
     if not file.folder_season:
         return None
-    try:
-        info = resolve(client, replace(file, season=None, part=None, folder_season=False))
-    except SkipUpdate:
-        return None
-    return replace(info, guessed_name=file.query)
+    return _retry(client, file, replace(file, season=None, part=None, folder_season=False))
 
 
 def _without_year(client: AniListClient, file: FileInfo) -> AnimeInfo | None:
     """Search again without the year, which a folder gives for one cour ("Bleach (Cour 3) (2023)/Bleach - 38")."""
-    if not file.year:
-        return None
-    try:
-        return resolve(client, replace(file, year=None))
-    except SkipUpdate:
-        return None
+    return _retry(client, file, replace(file, year=None)) if file.year else None
 
 
 def _depth(media: Media, graph: _Graph) -> int:
@@ -542,7 +517,7 @@ def _shortened(file: FileInfo) -> list[str]:
 def _tail_season(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
     """Count the seasons of the show the title ends with ("Steel Ball Run: JoJo no Kimyou na Bouken - S06E05")."""
     first = fold_title(file.title.split()[0])
-    for text in _shortened(file) if (file.season or 0) > 1 and not file.part else []:
+    for text in _shortened(file):
         info = _nth_season(client, replace(file, title=text), formats) if file.title.endswith(f" {text}") else None
         if info and first in fold_title(info.anime_name or ""):  # the entry still names the words before
             return replace(info, guessed_name=file.query)
@@ -551,25 +526,22 @@ def _tail_season(client: AniListClient, file: FileInfo, formats: list[str]) -> A
 
 def _respelled(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
     """Resolve again under the spelling AniList uses, for a title nothing else found."""
-    spellings = [] if "'" in file.title else _spellings(file.title)
-    # "Tennis II" is AniList's own spelling: "Tenni's II" would only be respelled back to it, forever
-    if spellings and any(
+    spelled = []
+    # Only the name that opens the title: "The Apothecary Diaries" has no possessive in it, and "Tennis II" is AniList's
+    # own spelling: "Tenni's II" would only be respelled back to it, forever
+    if re.match(r"[^\W\d_]{3,}s [^']+$", file.title) and not any(
         file.title in _all_names(m)
         for pool in client.search(file.title, file.year, _wider(formats, file))
         for m in pool
     ):
-        spellings = []
-    spelled = [replace(file, title=title) for title in spellings]
+        spelled.append(replace(file, title=file.title.replace("s ", "'s ", 1)))
     closest = _closest(client, file, formats)
     # Nor is "Show x2" tried for a title that already has the times sign: _times_sign would turn it back, forever
     if closest and not (TIMES_SIGN in file.title and _TIMES.search(closest.title)):
         spelled.append(closest)
     for respelled in spelled:
-        try:
-            info = resolve(client, respelled)
-        except SkipUpdate:
-            continue
-        return replace(info, guessed_name=file.query, absolute_episode=file.episode)
+        if info := _retry(client, file, respelled):
+            return replace(info, absolute_episode=file.episode)
     return None
 
 
@@ -582,9 +554,7 @@ def _key(text: str) -> tuple[str, list[str]]:
 def _similarity(wanted: tuple[str, list[str]], name: str) -> float:
     """How alike two titles are spelled, from 0 to 1; the file's may also be the start of a longer one."""
     (text, numbers), (other, other_numbers) = wanted, _key(name)
-    if not text or not other:
-        return 0
-    if numbers != other_numbers:  # "Show Season 3" is no spelling of "Show"
+    if not text or numbers != other_numbers:  # "Show Season 3" is no spelling of "Show"
         return 0
     if len(other) > len(text) >= MIN_PREFIX:
         # The whole of a title is a better match than the start of one
@@ -658,14 +628,6 @@ def _wider(formats: list[str], file: FileInfo) -> list[str]:
     return [*formats, *(f for f in extras if f not in formats)]
 
 
-def _spellings(title: str) -> list[str]:
-    """How AniList writes what releases leave out: the apostrophe of "JoJo's Bizarre Adventure"."""
-    # Only the name that opens the title: "The Apothecary Diaries" has no possessive in it
-    first, _, rest = title.partition(" ")
-    spelled = [f"{first[:-1]}'s {rest}"] if rest and re.fullmatch(r"[^\W\d_]{3,}s", first) else []
-    return spelled
-
-
 def _variants(client: AniListClient, file: FileInfo, formats: list[str], texts: list[str]) -> list[Media]:
     """The results of the first other search that finds an entry naming it, one at a time."""
     first = next((w for w in file.title.split() if w.casefold() not in ARTICLES), file.title)
@@ -674,7 +636,7 @@ def _variants(client: AniListClient, file: FileInfo, formats: list[str], texts: 
         user_list, everything = (_only_shorts(p, file.title) for p in client.search(text, file.year, formats))
         other_name = text == file.alt_title
         # A tail of the title must be whole words of the entry's title, which must still carry the first word
-        tail = text not in {file.title, file.alt_title, file.folder_title} and file.title.endswith(f" {text}")
+        tail = not other_name and file.title.endswith(f" {text}")
         pool = [
             m
             for m in _choose(user_list, everything, text)
@@ -685,7 +647,7 @@ def _variants(client: AniListClient, file: FileInfo, formats: list[str], texts: 
             pool.sort(key=lambda m: m["format"] not in SEASON_FORMATS)
         # A search without the season finds some season of the show, so count the seasons that lead there
         if pool and (file.season or 0) > 1 and not file.part and text != file.folder_title:
-            graph = _Graph([*user_list, *everything], _fetcher(client))
+            graph = _Graph([*user_list, *everything], client.related)
             explicit = text != file.title and _names_season(pool[0], file.title, file.season)
             if not explicit and _depth(pool[0], graph) != file.season:
                 continue
@@ -702,7 +664,7 @@ def _by_absolute(client: AniListClient, file: FileInfo, formats: list[str]) -> A
     if user_list:
         pools.append(everything)
     for pool in pools:
-        if located := locate_episode(main_series(pool, file.title, _fetcher(client)), file.absolute or 0):
+        if located := locate_episode(main_series(pool, file.title, client.related), file.absolute or 0):
             season, relative = located
             log.info(
                 "Absolute episode %s corresponds to episode %s of %s", file.absolute, relative, media_title(season)
@@ -717,9 +679,7 @@ def _by_arc(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeI
     The season of the folder is dropped, and an entry that doesn't name the arc is no answer.
     """
     arced = replace(file, title=f"{file.title} {file.arc}", season=None, part=None, arc=None)
-    try:
-        info = _resolve_title(client, arced, formats)
-    except SkipUpdate:
+    if not (info := _retry(client, file, arced, formats)):
         return None
     found = [
         m for pool in client.search(arced.query, arced.year, formats) for m in pool if m["id"] == info.anime_id
@@ -727,7 +687,7 @@ def _by_arc(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeI
     named = (
         _names(found[0], file.arc) if found else fold_title(file.arc or "") in fold_title(info.anime_name or "")
     )
-    return replace(info, guessed_name=file.query) if named else None
+    return info if named else None
 
 
 def _stems(media: Media) -> set[str]:
@@ -750,7 +710,6 @@ def _pinned_by_year(season: Media, first: Media, file: FileInfo) -> bool:
     """
     return bool(
         file.year
-        and season is not first
         and _start_year(season) == file.year
         and (_start_year(first) or file.year) < file.year
         and file.episode <= (season.get("episodes") or file.episode)
@@ -818,12 +777,12 @@ def resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
 def _after_earlier_parts(first: Media, file: FileInfo, graph: _Graph) -> int | None:
     """The episode of a part whose files number on from the season's earlier parts ("S02E14" in "Part 2")."""
     offset, cursor = 0, first
-    for _ in range((file.part or 1) - 1):
+    for _ in range(file.part - 1):
         if len(earlier := [p for p in _related(cursor, "PREQUEL", graph) if p["format"] in SEASON_FORMATS]) != 1:
             return None
         cursor = earlier[0]
         offset += cursor.get("episodes") or 0
-    return file.episode - offset if offset and file.episode - offset > 0 else None
+    return file.episode - offset if file.episode > offset else None
 
 
 def _continued(first: Media, file: FileInfo, graph: _Graph) -> AnimeInfo | None:
@@ -835,7 +794,7 @@ def _continued(first: Media, file: FileInfo, graph: _Graph) -> AnimeInfo | None:
         if not cursor.get("episodes"):
             return None
         offset += cursor["episodes"]
-        if 0 < file.episode - offset <= (first.get("episodes") or 0):
+        if 0 < file.episode - offset <= first["episodes"]:
             log.info("Episode %s goes on from the earlier seasons of %s", file.episode, media_title(first))
             return _to_info(first, file.episode - offset, file)
     return None
@@ -845,11 +804,7 @@ def _times_sign(client: AniListClient, file: FileInfo, formats: list[str]) -> An
     """Resolve "Show X2 Ketsu" again as "Show <times sign>2 Ketsu", when the first search found only a one-off."""
     if not _TIMES.search(file.title):
         return None
-    try:
-        info = _resolve_title(client, replace(file, title=_TIMES.sub(TIMES_SIGN, file.title)), formats)
-    except SkipUpdate:
-        return None
-    return replace(info, guessed_name=file.query)
+    return _retry(client, file, replace(file, title=_TIMES.sub(TIMES_SIGN, file.title)), formats)
 
 
 def _numbered_extra(results: list[Media], file: FileInfo) -> AnimeInfo | None:
@@ -900,7 +855,7 @@ def _parts_are_episodes(first: Media, file: FileInfo) -> bool:
 
 def _fit(results: list[Media], first: Media, file: FileInfo, graph: _Graph) -> AnimeInfo | None:
     """The entry for the file when its episode fits the best result, a remake of it or its part; else None."""
-    if file.media_format in {None, "MOVIE"} and (film := _movie_series(first, file, graph)):
+    if film := _movie_series(first, file, graph):
         return film
     if file.media_format in SINGLE_FORMATS and first.get("episodes") == 1:  # "Show - 14 (Special)" is its only one
         # unless another entry of the show has that many: "Show SP4" is the fourth of "Show Specials", and
@@ -935,20 +890,15 @@ def _with_alt_title(results: list[Media], file: FileInfo) -> list[Media]:
     # "Show Movie 01 - Subtitle", "Show OVA - Subtitle": the film or OVA that carries the subtitle
     if not named and file.media_format and _is_subtitle(file.alt_title):
         named = next((m for m in results if _has_phrase(m, file.alt_title)), None)
-    return [named, *(m for m in results if m is not named)] if named else results
+    return _to_front(results, named)
 
 
 def _plainly_named(results: list[Media], file: FileInfo) -> list[Media]:
     """The film or OVA named like the show and nothing more goes first ("Show the Movie" before "Show: Reboot")."""
-    if not file.media_format or not results:
+    if not file.media_format:
         return results
     wanted = _key(file.title)
-
-    def plain(media: Media) -> bool:
-        return any(_key(name) == wanted for name in _all_names(media))
-
-    named = None if plain(results[0]) else next((m for m in results if plain(m)), None)
-    return [named, *(m for m in results if m is not named)] if named else results
+    return _to_front(results, next((m for m in results if any(_key(n) == wanted for n in _all_names(m))), None))
 
 
 def _is_subtitle(text: str) -> bool:
@@ -1002,12 +952,9 @@ def _shorter_title(
         shortened = " ".join(words[:-dropped])
         if len(re.findall(r"[^\W\d_]", shortened)) < MIN_LETTERS:
             break
-        try:
-            info = _resolve_title(client, replace(file, title=shortened), formats)
-        except SkipUpdate:
-            continue
-        # Fewer words and another number as well would be two guesses
-        return replace(info, guessed_name=file.query) if info.episode == file.episode else None
+        if info := _retry(client, file, replace(file, title=shortened), formats):
+            # Fewer words and another number as well would be two guesses
+            return info if info.episode == file.episode else None
     return None
 
 
@@ -1058,9 +1005,9 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
         and file.year
         and next((m for m in results if _score(m, f"{file.title} ({file.year})") == EXACT), None)
     )
-    first = dated or _of_that_year(results, first, file) or first
-    dated = dated or first is not _first(results, file)
-    graph = _Graph([*everything, *results], _fetcher(client))
+    dated = dated or _of_that_year(results, first, file)
+    first = dated or first
+    graph = _Graph([*everything, *results], client.related)
     seasons = _season_formats(first)
     if not (dated or (file.season or 0) > 1 or file.part) and first["format"] in seasons:
         # AniList may rank a later season first; the user's list can lack the ones between
@@ -1089,7 +1036,7 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
     title = None if file.season or file.part else file.title
     named = first if file.season or file.part else None  # the numbering goes on into the sequels of that entry
     for pool in pools:
-        if located := locate_episode(main_series(pool, title, _fetcher(client), named), file.episode):
+        if located := locate_episode(main_series(pool, title, client.related, named), file.episode):
             season, relative = located
             if title and not _names(season, title):  # a title that names one season doesn't count on into the next
                 continue
@@ -1101,7 +1048,6 @@ def _resolve_title(client: AniListClient, file: FileInfo, formats: list[str]) ->
             return info
     if info := (
         _continued(first, file, graph)
-        or _movie_series(first, file, graph)
         or _numbered_extra(results, file)
         or _times_sign(client, file, formats)
         or _without_year(client, file)
@@ -1118,19 +1064,15 @@ def refresh(client: AniListClient, info: AnimeInfo, anime_id: int | None = None)
 
     Args:
         client (AniListClient): AniList access.
-        info (AnimeInfo): The current info; kept as is when it has no anime ID.
+        info (AnimeInfo): The current info; what the entry does not say is kept.
         anime_id (int | None): The entry to switch to; defaults to the current one.
 
     Returns:
         AnimeInfo: The info with entry-level fields replaced.
     """
     target = anime_id or info.anime_id
-    if target is None:
-        return info
-
     media = client.media_by_id(target)
     entry = media.get("mediaListEntry")
-    same = media["id"] == info.anime_id
 
     progress, status = (entry["progress"], Status(entry["status"])) if entry else (None, None)
 
@@ -1138,7 +1080,7 @@ def refresh(client: AniListClient, info: AnimeInfo, anime_id: int | None = None)
         info,
         anime_id=media["id"],
         mal_id=media.get("idMal"),
-        anime_name=media_title(media) or (info.anime_name if same else None),
+        anime_name=media_title(media),
         current_progress=progress,
         current_status=status,
         total_episodes=media.get("episodes"),

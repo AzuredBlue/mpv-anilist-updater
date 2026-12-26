@@ -104,8 +104,8 @@ class Correction:
         status = data.get("status")
         return cls(
             int(data["anime_id"]),
-            data.get("episode") or None,
-            Status(status.upper()) if status else None,
+            data.get("episode"),
+            Status(status) if status else None,
             data.get("score"),
         )
 

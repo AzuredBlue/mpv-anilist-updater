@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -203,20 +204,6 @@ def test_corrupt_file_starts_empty(tmp_path):
     assert make(tmp_path).get(PATH, "Show") is None
 
 
-def test_hashed_key_moves_to_the_path(tmp_path):
-    cache = make(tmp_path)
-    cache.put(PATH, INFO)
-    cache.save()
-    file = tmp_path / "cache.json"
-    saved = json.loads(file.read_text(encoding="utf-8"))
-    file.write_text(json.dumps({_legacy_key(PATH): saved[_key(PATH, "Show")]}), encoding="utf-8")
-
-    reread = make(tmp_path)
-    assert reread.get(PATH, "Show").offset == 12
-    reread.save()
-    assert list(json.loads(file.read_text(encoding="utf-8"))) == [_key(PATH, "Show")]
-
-
 def test_streams_without_a_directory_get_one_entry_per_title(tmp_path):
     cache = make(tmp_path)
     cache.put("A Episode 5", replace(INFO, guessed_name="A"), corrected=True)
@@ -232,7 +219,9 @@ def test_queue_change_waits_for_a_held_lock_then_goes_ahead(tmp_path, monkeypatc
     monkeypatch.setattr(cache_module, "LOCK_WAIT", 0.1)
     lock = tmp_path / "queue.lock"
     lock.touch()
+    start = time.monotonic()
     Pending(tmp_path / "queue.json").add(PATH, replace(INFO, anime_id=3))
+    assert time.monotonic() - start >= 0.1
     assert json.loads((tmp_path / "queue.json").read_text(encoding="utf-8"))[0]["info"]["anime_id"] == 3
     assert lock.exists()  # not ours to remove
 
@@ -392,6 +381,20 @@ def test_a_long_series_without_an_episode_count_has_no_last_episode(tmp_path):
     cache = make(tmp_path)
     cache.put(PATH, replace(INFO, total_episodes=None, absolute_episode=1))
     assert cache.get(PATH, "Show").info_for(1100).episode == 1100
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_an_extended_expiry_is_saved(tmp_path, corrected):
+    clock = Clock()
+    cache = make(tmp_path, clock, cache_mode="sliding")
+    cache.put(PATH, INFO, corrected=corrected)
+    cache.save()
+    window = CORRECTED_TTL if corrected else 24 * 3600
+    for _ in range(2):
+        clock.now += window * 0.75
+        cache = make(tmp_path, clock, cache_mode="sliding")
+        assert cache.get(PATH, "Show") is not None
+        cache.save()
 
 
 def test_extending_a_correction_does_not_undo_a_newer_one(tmp_path):

@@ -42,13 +42,8 @@ function M.get_path()
         -- a query string can hold secrets such as an api_key
         path = path:gsub("[?#].*$", "")
     else
-        -- Linux can report the working directory without a trailing slash
-        local directory = mp.get_property("working-directory") or ""
-        if not directory:find("[/\\]$") then
-            directory = directory .. "/"
-        end
         -- "path" is sometimes absolute and sometimes relative
-        path = utils.join_path(directory, path)
+        path = utils.join_path(mp.get_property("working-directory") or "", path)
     end
 
     if (path:match("([^/\\]+)$") or ""):lower() == "file.mp4" and title and title ~= "" then
@@ -71,7 +66,7 @@ end
 
 -- Always returns a response table; a crashed backend becomes an error response.
 local function decode(success, result)
-    if not success or not result then
+    if not success then
         return { ok = false, kind = "error", message = "Couldn't run " .. interpreters[current][1] .. "." }
     end
     if result.killed_by_us then
@@ -89,7 +84,7 @@ local function decode(success, result)
         }
     end
 
-    local response = utils.parse_json(result.stdout or "")
+    local response = utils.parse_json(result.stdout)
     if type(response) == "table" and response.kind then
         return response
     end
@@ -148,8 +143,7 @@ function M.call(action, fields, callback)
             writing[args] = nil
             -- 9009: the Windows Store alias of python starts, but only prints that Python isn't installed
             local missing = success
-                and result
-                and (result.error_string == "init" or (result.status == 9009 and (result.stdout or "") == ""))
+                and (result.error_string == "init" or (result.status == 9009 and result.stdout == ""))
             if missing and current < #interpreters then
                 current = current + 1
                 return run()
@@ -158,7 +152,7 @@ function M.call(action, fields, callback)
             local response = decode(success, result)
             -- The backend's trace only matters when something went wrong; --msg-level=all=v shows it always.
             local log = response.kind == "success" and msg.verbose or msg.info
-            for line in ((success and result and result.stderr) or ""):gmatch("[^\r\n]+") do
+            for line in (success and result.stderr or ""):gmatch("[^\r\n]+") do
                 log(line)
             end
             if response.message and response.kind ~= "cancelled" then

@@ -1,27 +1,21 @@
 import http.client
 import io
+import json
 import urllib.error
 import urllib.request
 
 import pytest
 
 from anilist_updater import api
-from anilist_updater.errors import AniListError
-
-
-class Response(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
+from anilist_updater.errors import AniListError, SkipUpdate
+from anilist_updater.models import Status
 
 
 def post(monkeypatch, response):
     def urlopen(*_args, **_kwargs):
         if isinstance(response, Exception):
             raise response
-        return Response(response)
+        return io.BytesIO(response)
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     return api.AniListClient("token")._post("query", {})  # ruff: ignore[private-member-access]
@@ -29,16 +23,6 @@ def post(monkeypatch, response):
 
 def test_post_returns_the_data(monkeypatch):
     assert post(monkeypatch, b'{"data": {"a": 1}}') == {"a": 1}
-
-
-def test_a_page_that_is_not_json_is_an_anilist_error(monkeypatch):
-    with pytest.raises(AniListError, match="unreadable"):
-        post(monkeypatch, b"<html>Just a moment...</html>")
-
-
-def test_a_cut_off_response_is_an_anilist_error(monkeypatch):
-    with pytest.raises(AniListError, match="Couldn't reach AniList"):
-        post(monkeypatch, http.client.IncompleteRead(b""))
 
 
 def test_score_reads_format_and_value_in_one_request(monkeypatch):
@@ -160,13 +144,13 @@ def test_a_server_error_inside_a_200_is_retryable(monkeypatch):
 
 @pytest.mark.parametrize("error", [OSError("no route"), http.client.IncompleteRead(b"")])
 def test_connection_failures_are_retryable(monkeypatch, error):
-    with pytest.raises(AniListError) as caught:
+    with pytest.raises(AniListError, match="Couldn't reach AniList") as caught:
         post(monkeypatch, error)
     assert caught.value.retryable
 
 
 def test_maintenance_page_is_retryable_but_a_graphql_error_is_not(monkeypatch):
-    with pytest.raises(AniListError) as page:
+    with pytest.raises(AniListError, match="unreadable") as page:
         post(monkeypatch, b"<html>Down for maintenance</html>")
     assert page.value.retryable
     with pytest.raises(AniListError) as graphql:
@@ -192,3 +176,52 @@ def test_the_token_is_read_however_the_editor_saved_it(tmp_path, raw):
     path.write_bytes(raw)
     client = api.AniListClient.from_token_file(path)
     assert client._token == "token"  # ruff: ignore[private-member-access, hardcoded-password-string]
+
+
+def test_saving_sends_only_what_is_given(monkeypatch):
+    requests = []
+
+    def urlopen(request, **_kwargs):
+        requests.append(request)
+        return io.BytesIO(b'{"data": {"SaveMediaListEntry": {"status": "CURRENT", "progress": 5}}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    client = api.AniListClient("token")
+    assert client.save_entry(1, Status.CURRENT, 5) == {"status": "CURRENT", "progress": 5}
+    client.save_entry(1, score=0)
+
+    sent = [json.loads(request.data)["variables"] for request in requests]
+    assert sent == [{"mediaId": 1, "status": "CURRENT", "progress": 5}, {"mediaId": 1, "score": 0}]
+    assert requests[0].get_header("Authorization") == "Bearer token"
+    assert requests[0].get_header("User-agent") == "mpv-anilist-updater"  # urllib's own gets a 403
+
+
+def test_an_invalid_token_is_an_authorisation_error(monkeypatch):
+    body = io.BytesIO(b'{"errors": [{"message": "Invalid token", "status": 400}]}')
+    with pytest.raises(AniListError, match="Invalid token") as caught:
+        post(monkeypatch, urllib.error.HTTPError("url", 400, "Bad Request", {}, body))
+    assert caught.value.status == 401
+
+
+def test_an_unknown_id_is_a_skip(monkeypatch):
+    error = urllib.error.HTTPError("url", 404, "Not Found", {}, io.BytesIO(b"{}"))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_k: (_ for _ in ()).throw(error))
+    with pytest.raises(SkipUpdate, match="ID 5"):
+        api.AniListClient(None).media_by_id(5)
+
+
+def test_related_asks_once_and_only_for_entries_not_seen(monkeypatch):
+    calls = []
+
+    def fake_post(_query, variables):
+        calls.append(variables)
+        if "ids" in variables:
+            return {"Page": {"media": [{"id": i} for i in variables["ids"]]}}
+        return {"User0": {"media": []}, "Global0": {"media": [{"id": 1}]}}
+
+    client = api.AniListClient("token")
+    monkeypatch.setattr(client, "_post", fake_post)
+    client.search("Show", None, ["TV"])
+    for _ in range(2):
+        assert client.related([1, 2, 2]) == {1: {"id": 1}, 2: {"id": 2}}
+    assert calls[1:] == [{"ids": [2]}]

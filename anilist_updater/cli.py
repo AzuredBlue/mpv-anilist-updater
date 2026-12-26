@@ -47,10 +47,12 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
     """Run a request and describe the result.
 
     Args:
-        request (dict[str, Any]): `action`, `path`, `options` and, per action, `info` or `correction`.
+        request (dict[str, Any]): `action`, `path`, `options` and, per action, `info`, `correction`, `query` or
+            `anime_id`.
 
     Returns:
-        dict[str, Any]: `ok`, `kind` ("success", "skip" or "error"), `message` and the new `info`.
+        dict[str, Any]: `ok`, `kind` ("success", "skip" or "error"), `message`, the new `info`, and the `results` of
+            a search or the `score` read.
     """
     try:
         outcome = _run(request)

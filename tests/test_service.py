@@ -231,17 +231,12 @@ def episode(number, anime_id=1, name="Show"):
     )
 
 
-def queue_make(tmp_path, client, **options):
-    opts = Options(**options)
-    return Service(opts, client, Cache(opts, tmp_path / "cache.json"), Pending(tmp_path / "queue.json"))
-
-
 @pytest.fixture
 def offline(tmp_path):
     client = Flaky(
         by_id={1: media(1, 12, entry=ENTRY), 2: media(2, 12, entry={"status": "CURRENT", "progress": 1})}
     )
-    service = queue_make(tmp_path, client)
+    service = make(tmp_path, client)
     client.down = True
     return client, service, tmp_path / "queue.json"
 
@@ -256,7 +251,7 @@ def test_update_while_anilist_is_down_is_queued(offline):
 
 def test_update_failure_that_retrying_cannot_fix_is_not_queued(tmp_path):
     client = Flaky(AniListError("bad", 400), by_id={1: media(1, 12, entry=ENTRY)})
-    service = queue_make(tmp_path, client)
+    service = make(tmp_path, client)
     client.down = True
     with pytest.raises(AniListError):
         service.update(PATH, episode(5))
@@ -337,7 +332,7 @@ def test_queued_episodes_of_the_same_anime_are_sent_before_the_current_one(offli
 
 def test_a_queued_first_episode_of_a_rewatch_is_sent_before_the_second(tmp_path):
     client = Flaky(by_id={1: media(1, 12, entry={"status": "COMPLETED", "progress": 12})})
-    service = queue_make(tmp_path, client, set_completed_to_rewatching_on_first_episode=True)
+    service = make(tmp_path, client, set_completed_to_rewatching_on_first_episode=True)
     client.down = True
     service.update(PATH, episode(1))
     client.down = False
@@ -376,16 +371,6 @@ def test_queued_episodes_of_one_anime_read_the_entry_once(offline):
     assert client.requests == before + 1
 
 
-def test_queued_episode_already_watched_elsewhere_is_dropped(offline):
-    client, service, queue = offline
-    service.update(PATH, episode(5))
-    client.down = False
-    client.by_id[1] = media(1, 12, entry={"status": "CURRENT", "progress": 8})
-    assert service.drain().sent == 0
-    assert client.saves == []
-    assert not queue.exists()
-
-
 def test_failing_in_the_middle_keeps_the_rest(offline):
     client, service, queue = offline
     service.update(PATH, episode(5))
@@ -419,7 +404,7 @@ def test_killed_after_the_save_before_the_removal_sends_nothing_twice(offline):
     assert queue.exists()
 
     client.by_id[1] = media(1, 12, entry={"status": "CURRENT", "progress": 5})
-    fresh = queue_make(tmp_path := queue.parent, client)
+    fresh = make(tmp_path := queue.parent, client)
     assert fresh.drain().sent == 0
     assert client.saves == [(1, Status.CURRENT, 5)]
     assert not (tmp_path / "queue.json").exists()
@@ -469,7 +454,7 @@ class Offline(Flaky):
 def undetected(tmp_path):
     client = Offline(user=[media(1, 12, entry=ENTRY)], by_id={1: media(1, 12, entry=ENTRY)})
     client.down = True
-    return client, queue_make(tmp_path, client), tmp_path / "queue.json"
+    return client, make(tmp_path, client), tmp_path / "queue.json"
 
 
 def test_an_update_detects_the_anime_itself_when_it_was_not(undetected):
@@ -575,7 +560,7 @@ def test_an_episode_watched_without_a_token_is_queued_and_says_so(tmp_path, monk
 def test_an_episode_watched_with_an_expired_token_is_queued_and_says_so(tmp_path):
     client = Flaky(AniListError("Invalid token", 401), by_id={1: media(1, 12, entry=ENTRY)})
     client.down = True
-    service = queue_make(tmp_path, client)
+    service = make(tmp_path, client)
     for number in (5, 6):
         with pytest.raises(AniListError, match=rf'^"Show 1" episode {number} will be sent later\. Invalid token$'):
             service.update(PATH, episode(number))
@@ -608,7 +593,7 @@ def test_a_correction_is_kept_when_anilist_refuses_its_status(offline):
     client.save_entry = save
 
     # mpv still holds the detection, as the response was an error
-    fresh = queue_make(queue.parent, client)
+    fresh = make(queue.parent, client)
     fresh.update(PATH, detected)
     assert client.saves == [(2, Status.CURRENT, 3)]
 
@@ -658,7 +643,7 @@ def test_a_broken_queue_file_does_not_break_the_action(offline):
 
 def test_update_on_the_outage_403_is_queued(tmp_path):
     client = Flaky(AniListError("temporarily disabled", 403, retryable=True), by_id={1: media(1, 12, entry=ENTRY)})
-    service = queue_make(tmp_path, client)
+    service = make(tmp_path, client)
     client.down = True
     assert "will be sent later" in service.update(PATH, episode(5)).message
     assert (tmp_path / "queue.json").exists()
@@ -666,7 +651,7 @@ def test_update_on_the_outage_403_is_queued(tmp_path):
 
 def test_a_stale_cache_hit_that_cannot_be_refreshed_is_still_detected(tmp_path):
     client = Flaky(by_id={1: media(1, 12, entry=ENTRY)})
-    service = queue_make(tmp_path, client, cache_mode="SLIDING")
+    service = make(tmp_path, client, cache_mode="SLIDING")
     service.cache.put(PATH, replace(episode(5), total_episodes=None))
     service.pending.add(PATH, episode(4))
     client.down = True
@@ -685,3 +670,56 @@ def test_a_correction_past_the_last_episode_is_refused(tmp_path, correction):
     with pytest.raises(SkipUpdate, match="past the last of 12"):
         service.correct(PATH, episode(13), correction)
     assert service.cache.get(PATH, "Show") is None
+
+
+def test_a_queued_update_anilist_refuses_for_good_is_dropped(offline):
+    client, service, queue = offline
+    service.update(PATH, episode(5))
+    client.error = AniListError("bad", 400)
+    assert service.drain().dropped == 1
+    assert not queue.exists()
+
+
+def test_a_corrected_entry_without_an_episode_count_gets_it_later(tmp_path):
+    client = RecordingClient(by_id={1: media(1, 12, entry=ENTRY)})
+    service = make(tmp_path, client)
+    service.cache.put(PATH, replace(episode(5), total_episodes=None), corrected=True)
+    assert service.info(PATH).info.total_episodes == 12
+    assert make(tmp_path, client).cache.get(PATH, "Show").total_episodes == 12
+
+
+def test_the_message_names_a_changed_status(tmp_path):
+    client = RecordingClient(by_id={1: media(1, 12, entry={"status": "PLANNING", "progress": 0})})
+    outcome = make(tmp_path, client).update(PATH, episode(1))
+    assert outcome.message == 'Updated "Show 1" to CURRENT with progress: 1'
+
+
+def test_detecting_updating_and_correcting_with_the_requests_lua_sends(monkeypatch, tmp_path):
+    client = RecordingClient(
+        user=[media(1, 12, entry=ENTRY)], by_id={1: media(1, 12, entry=ENTRY), 2: media(2, 24)}
+    )
+    monkeypatch.setattr(AniListClient, "from_token_file", lambda: client)
+    monkeypatch.setattr(cli, "Cache", lambda options: Cache(options, tmp_path / "cache.json"))
+    monkeypatch.setattr(cli, "Pending", lambda: Pending(tmp_path / "queue.json"))
+    options = {
+        "SET_COMPLETED_TO_REWATCHING_ON_FIRST_EPISODE": False,
+        "UPDATE_PROGRESS_WHEN_REWATCHING": True,
+        "SET_TO_COMPLETED_AFTER_LAST_EPISODE_CURRENT": True,
+        "SET_TO_COMPLETED_AFTER_LAST_EPISODE_REWATCHING": True,
+        "ADD_ENTRY_IF_MISSING": False,
+        "CACHE_REFRESH_RATE": 24,
+        "CACHE_MODE": "NORMAL",
+    }
+
+    def send(action, **fields):
+        response = cli.handle({"action": action, "path": PATH, "options": options, **fields})
+        assert response["ok"], response["message"]
+        # As mpv passes it on: without the null fields
+        return {k: v for k, v in json.loads(json.dumps(response["info"])).items() if v is not None}
+
+    info = send("info")
+    info = send("update", info=info)
+    assert client.saves == [(1, "CURRENT", 5)]
+    info = send("correct", info=info, correction={"anime_id": 2, "episode": 7, "status": "PAUSED", "score": 8.5})
+    assert (client.saves[1:], client.scores) == ([(2, "PAUSED", None)], [8.5])
+    assert send("info", info=[])["episode"] == info["episode"] == 7

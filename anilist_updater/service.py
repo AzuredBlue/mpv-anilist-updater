@@ -219,10 +219,9 @@ class Service:
             SkipUpdate: If the episode shouldn't be recorded.
         """
         seen, first = {}, Drained()
-        try:  # ruff: ignore[too-many-statements-in-try-clause]
+        try:
             info = self._mapped(path, info) if info else self._detect(path, seen)
-            if info.anime_id is not None:
-                first = self.drain(seen, info.anime_id)
+            first = self.drain(seen, info.anime_id)
             if first.waiting:
                 raise first.waiting
             before, saves, updated = self._apply(path, info, seen)

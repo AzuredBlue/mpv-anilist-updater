@@ -1,11 +1,7 @@
 """Exceptions that map onto the response `kind` sent back to mpv."""
 
 
-class UpdaterError(Exception):
-    """Base class for expected failures."""
-
-
-class SkipUpdate(UpdaterError):
+class SkipUpdate(Exception):
     """Nothing to do or nothing found; not worth interrupting the user unless they asked."""
 
 
@@ -13,7 +9,7 @@ class ParseError(SkipUpdate):
     """No usable title could be extracted from the path."""
 
 
-class AniListError(UpdaterError):
+class AniListError(Exception):
     """The AniList API (or the network to it) failed."""
 
     def __init__(self, message: str, status: int | None = None, *, retryable: bool = False) -> None:

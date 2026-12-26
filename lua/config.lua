@@ -8,7 +8,7 @@ local M = {}
 
 local CONF_NAME = "anilistUpdater.conf"
 
-M.script_dir = (debug.getinfo(1, "S").source:match("^@?(.*[/\\])[^/\\]+[/\\]") or "./")
+M.script_dir = mp.get_script_directory()
 
 local CONF_HEADER = [[# anilistUpdater Configuration
 # For detailed explanations of all available options, see:
