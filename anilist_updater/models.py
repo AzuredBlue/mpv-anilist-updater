@@ -43,6 +43,10 @@ class FileInfo:
     unused_season: bool = False
     untitled: bool = False  # the filename names no title ("E12 - Welcome"); it comes from a folder
     unnumbered: bool = False  # the filename gives no episode, so 1 is assumed
+    spelled: str = (
+        ""  # the title as the file writes it ("Kakegurui \N{MULTIPLICATION SIGN}\N{MULTIPLICATION SIGN}")
+    )
+    respelled: bool = False  # the title is already AniList's spelling, so it isn't respelled again
 
     @property
     def query(self) -> str:

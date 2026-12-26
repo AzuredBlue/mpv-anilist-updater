@@ -76,6 +76,9 @@ _PACK_SUFFIX = re.compile(r"\s+Complete Series\s*\+\s*Specials?$", re.IGNORECASE
 # "Ren'ai" separates syllables; AniList spells it "Renai" and finds nothing with the apostrophe
 _SYLLABLE_BREAK = re.compile(r"(?<=[nN])'(?=[aeiouyAEIOUY])")
 
+# "Show 剧场版 - Subtitle"
+_CJK_MOVIE = re.compile(r"剧场版|劇場版")
+
 # " - Movie" after a title only confuses the search ("Hyakuemu - Movie"), so it is dropped and becomes the format.
 _MOVIE = re.compile(r"\s-\s+Movie\b", re.IGNORECASE)
 # "Ketsu + OVA", "S01-S02+OVA+SP": what else the pack holds, not this file's format
@@ -142,10 +145,10 @@ _VOLUME_EPISODE = re.compile(r"\bVol(?:ume)?\.?\s*\d+\s+(?P<ep>0\d|[1-9]\d)(?!\w
 _SEASON_NUMBER = re.compile(
     r"\b(?:Season\s*|S)(?P<season>\d{1,2})(?:\s+|\s*-\s*)(?P<ep>\d{1,4})(?:\s?v\d+)?(?!\w)", re.IGNORECASE
 )
-# "E05", "EP05v2", "Episode 5"
+# "E05", "EP05v2", "Episode 5"; "Hotarubi no Mori e 2011" is a film and its year
 # Also "Episode 121-125", "Ep. 1-5", "Episodio 009" and "Episode - 07"
 _EPISODE_WORD = re.compile(
-    r"\b(?:(?:E|EP)\.?\s*|(?:Episode|Episodio|Episódio|Épisode|Folge|Cap[ií]tulo)\.?\s*(?:-\s*)?)(?P<ep>\d{1,4})"
+    r"\b(?!e\s(?:19|20)\d\d\b)(?:(?:E|EP)\.?\s*|(?:Episode|Episodio|Episódio|Épisode|Folge|Cap[ií]tulo)\.?\s*(?:-\s*)?)(?P<ep>\d{1,4})"
     r"(?:v\d+)?"
     r"(?:[-~](?:E(?:P|pisode)?\.?\s*)?(?P<last>\d{1,4}))?(?!\w)",
     re.IGNORECASE,
@@ -169,6 +172,10 @@ _DASH_EPISODE = re.compile(
 _DASH_SINGLE = re.compile(rf"{_DASH_HEAD}(?![\w.])", re.IGNORECASE)
 # "Title  -011 - Subtitle": the dash is glued to a zero-padded number, which keeps "-2000" and "-1" out
 _GLUED_DASH_EPISODE = re.compile(r"(?<=\s)[-~](?P<ep>0\d{1,2})(?=\s|$)")
+# "S21E05 - 896 - Title": the number across all seasons follows the season's own
+_ABSOLUTE_AFTER = re.compile(r"\s+-\s+(?P<absolute>\d{3,4})(?=\s+-\s|\s*(?:\x00|$))")
+# "Love Hina -25- SP"
+_ENCLOSED_EPISODE = re.compile(r"(?<=\s)-(?P<ep>\d{1,3})-(?=\s|$)")
 _MARKERS = {
     "decimal": _DECIMAL_EPISODE,
     "season+episode": _SEASON_EPISODE,
@@ -180,6 +187,7 @@ _MARKERS = {
     "volume episode": _VOLUME_EPISODE,
     "dash number": _DASH_EPISODE,
     "glued dash number": _GLUED_DASH_EPISODE,
+    "enclosed number": _ENCLOSED_EPISODE,
 }
 
 # Without a marker: a bracketed "[05]" or "[01-12]"; a bare number after a bracket ("(2023) 153 (1080p)");
@@ -187,7 +195,7 @@ _MARKERS = {
 # Also "[Ep.24]", "[20 of 25]" and "[24(END)]"
 # and "[02(14)]", the season's own number with the absolute one in parentheses
 _BRACKETED_EPISODE = re.compile(
-    r"(?:E(?:p|pisode)?\.?\s*)?(?P<ep>\d{1,4})(?:v\d+)?(?:\s*[-~]\s*(?P<last>\d{1,4}))?(?:\s+of\s+\d+)?"
+    r"(?:E(?:p|pisodes?)?\.?\s*)?(?P<ep>\d{1,4})(?:v\d+)?(?:\s*[-~]\s*(?P<last>\d{1,4}))?(?:\s+of\s+\d+)?"
     r"(?:\s*\(?(?:END|FINAL)\)?)?(?:\((?:(?P<absolute>\d{1,4})|(?P<kind>OVA|OAD|SP))\))?",
     re.IGNORECASE,
 )
@@ -558,7 +566,7 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
     segment = _Segment(groups=groups)
     head = _TECH.split(text, maxsplit=1)[0]
     tail, text = text[len(head) :], head
-    movie = _MOVIE.search(text)
+    movie = _MOVIE.search(text) or _CJK_MOVIE.search(text)
     text = _MOVIE.sub(" ", text)
 
     log.debug("    searched zone: %r", text)
@@ -579,6 +587,9 @@ def _analyse(text: str, groups: list[str], *, folder: bool) -> _Segment:
         segment.marked, segment.episode, segment.season = True, marker.episode, marker.season
         if marker.name == "season ova":
             segment.media_format = _format_of(_SEASON_OVA.search(marker.text)["format"])
+        after = _ABSOLUTE_AFTER.match(text, marker.end) if marker.season else None
+        if after and int(after["absolute"]) > (marker.episode or 0) and not _year_like(int(after["absolute"])):
+            segment.absolute = int(after["absolute"])
         log.debug(
             "    marker: %s %r at %d: episode=%s season=%s",
             marker.name,

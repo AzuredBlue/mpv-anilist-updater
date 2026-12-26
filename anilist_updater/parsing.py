@@ -28,6 +28,13 @@ _PACK_WORDS = re.compile(
 _GENERIC_FOLDER = re.compile(r"Series|TV|Anime|Episodes?|Videos?", re.IGNORECASE)
 _ARC_FOLDER = re.compile(r"Season\s*\d{1,2}\s*(?:\(Part[^)]*\))?\s*-?\s*(?P<arc>[^\W\d_][^\[\(]*)", re.IGNORECASE)
 
+# Everything before the episode; a season above 1 numbers the show's seasons, so the title before it is not the entry's
+_SPELLED_TITLE = re.compile(
+    r"(?:\[[^\]]*\]\s*)*(?P<title>[^\[]+?)(?P<episode>\s+-\s+(?:S0?1)?E?\d{1,4}(?:v\d)?\b.*|\s+(?:-\s+)?(?:S0?1E|Episode\s+)\d+\b.*)?"
+    r"(?:\s*\[[^\]]*\])*(?:\.\w{2,4})?",
+    re.IGNORECASE,
+)
+
 
 @dataclass(slots=True)
 class _Details:
@@ -37,6 +44,7 @@ class _Details:
     part: int | None = None
     year: int | None = None
     media_format: str | None = None
+    spelled: str = ""  # the name of the folder that gives the title, unless a later season is inside it
 
     def fill_from(self, release: Release) -> None:
         if self.season is None:
@@ -90,8 +98,10 @@ def _title_from_folders(parts: list[str], details: _Details) -> str:
         if _GENERIC_FOLDER.fullmatch(folder.strip()):
             generic = generic or release
             continue
+        inside = details.season or 1
         details.fill_from(release)
         if release.title:
+            details.spelled = _spelled(folder) if inside == 1 else ""
             if number and details.season is None:
                 details.season = int(number)
             return release.title
@@ -128,6 +138,12 @@ def _alt_title(name: str, release: Release) -> str | None:
     else:
         alt = next((a for a in release.alt_titles if re.search(r"[^\W\d_]{3}", a)), "")
     return _words(alt)
+
+
+def _spelled(name: str) -> str:
+    name = name if " " in name else re.sub(r"\.(?!\w{2,4}$)|_", " ", name)
+    match = _SPELLED_TITLE.fullmatch(name)
+    return match["title"].strip() if match else ""
 
 
 def _folder_title(parent: Release | None, release: Release) -> str | None:
@@ -236,6 +252,7 @@ def parse_path(path: str, *, skip: bool = True) -> FileInfo:
         unused_season=_unused_season_folder(parent, grandparent, release),
         untitled=not release.title,
         unnumbered=release.episode is None,
+        spelled=_spelled(name) if release.title else details.spelled,
     )
     log.info(
         "Guessed: %s - E%s %s", " ".join(filter(None, (info.query, info.media_format))), episode, info.year or ""

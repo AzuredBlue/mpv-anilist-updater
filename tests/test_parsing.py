@@ -438,3 +438,26 @@ def test_season_zero_file_in_a_season_folder_is_skipped():
     """The S00 number is TVDB's order of all specials; "(S01) Free! …/Free! S00E01" matched another season's special."""
     with pytest.raises(ParseError, match="season 0"):
         parse_path("(S01) Free! Iwatobi Swim Club/Free! S00E01-E02 FrFr! 1 Makoto's Problem!.mkv")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("[Foobar] Sample Show -05- (DVD x265).mkv", ("Sample Show", 5, None)),
+        ("Sample Show - S21E05 - 896 - Welcome.mkv", ("Sample Show", 5, 896)),
+        ("Sample Show - S02E05 - 100 Ways to Die.mkv", ("Sample Show", 5, None)),
+        ("Sample Show (Episodes 1-5).mkv", ("Sample Show", 5, None)),
+    ],
+)
+def test_less_common_episode_numbers(name, expected):
+    info = parse_path(name)
+    assert (info.title, info.episode, info.absolute) == expected
+
+
+def test_chinese_word_for_a_film_is_the_format():
+    assert parse_path("Sample Show 剧场版 - 皇道.mp4").media_format == "MOVIE"
+
+
+def test_film_title_ending_in_e_is_not_an_episode_number():
+    info = parse_path("Hotarubi.no.Mori.e.2011.1080p.BluRay.x264-GRP.mkv")
+    assert (info.title, info.episode, info.year) == ("Hotarubi no Mori e", 1, 2011)

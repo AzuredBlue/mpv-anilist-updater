@@ -1344,3 +1344,282 @@ def test_resolve_part_of_another_season_is_not_the_part(season, found):
     client = ByTitleClient({"JoJo": series, "JoJo Part 2": series[4:]})
     client.related = lambda ids: {m["id"]: m for m in series if m["id"] in ids}
     assert resolve(client, FileInfo("JoJo", 3, season=season, part=2)).anime_id == found
+
+
+def alternative(entry, other):
+    entry["relations"]["edges"].append({"relationType": "ALTERNATIVE", "node": {"id": other, "format": "TV"}})
+    return entry
+
+
+class LinkedClient(ByTitleClient):
+    """Also loads entries by ID, as AniList does."""
+
+    def related(self, ids):
+        every = {m["id"]: m for pool in self.found.values() for m in pool}
+        return {i: every[i] for i in ids if i in every}
+
+
+@pytest.mark.parametrize(
+    ("file", "expected"),
+    [
+        (FileInfo("Show", 5), (2, 5)),
+        (FileInfo("Show", 5, season=1), (2, 5)),
+        (FileInfo("Show", 5, year=1999), (1, 5)),
+        (FileInfo("Show", 50), (1, 50)),  # too many for the new one
+    ],
+)
+def test_resolve_picks_the_newest_series_of_the_same_title(file, expected):
+    old = alternative(media(1, 62, title="Show", start=1999), 2)
+    new = alternative(media(2, 24, title="Show (2011)", start=2011), 1)
+    info = resolve(LinkedClient({"Show": [old, new]}), file)
+    assert (info.anime_id, info.episode) == expected
+
+
+def test_resolve_keeps_the_old_series_next_to_a_remake_with_a_subtitle_or_when_watching_it():
+    old = alternative(media(1, 26, title="Show", start=1998), 2)
+    stampede = media(2, 12, title="Show Stampede", start=2023)
+    assert resolve(LinkedClient({"Show": [old, stampede]}), FileInfo("Show", 5)).anime_id == 1
+    watching = {**old, "mediaListEntry": {"status": "CURRENT", "progress": 4}}
+    remake = media(2, 12, title="Show", start=2023)
+    assert resolve(LinkedClient({"Show": [watching, remake]}), FileInfo("Show", 5)).anime_id == 1
+
+
+def test_resolve_prefers_the_series_whose_title_starts_so_over_a_short_with_that_synonym():
+    short = {**media(1, 13, fmt="TV_SHORT", duration=4, title="Onigiri"), "synonyms": ["Demon Slayer"]}
+    series = media(2, 26, title="Demon Slayer: Kimetsu no Yaiba")
+    assert resolve(LinkedClient({"Demon Slayer": [short, series]}), FileInfo("Demon Slayer", 5)).anime_id == 2
+
+
+def test_resolve_counts_two_entries_with_the_same_season_name_as_one_season():
+    names = [None, "KnY 2", "KnY 2", "KnY 3", "KnY 4"]
+    arcs = ["Train", "District", "Village", "Training"]
+    chain = [media(1, 26, title="Show", sequel=2)]
+    chain += [media(i, 11, title=f"Show: {a}", prequel=i - 1, sequel=i + 1) for i, a in enumerate(arcs, 2)]
+    chain = [{**m, "synonyms": [n] if n else []} for m, n in zip(chain, names, strict=True)]
+    client = LinkedClient({"Show": chain})
+    found = [resolve(client, FileInfo("Show", 5, season=n)).anime_id for n in (2, 3, 4)]
+    assert found == [2, 4, 5]
+
+
+def test_resolve_final_specials_go_on_from_the_last_season():
+    chain = [
+        media(1, 12, title="Show", sequel=2),
+        {**media(2, 16, title="Show Final", prequel=1, sequel=3), "synonyms": ["Show Season 2"]},
+        media(3, 1, fmt="SPECIAL", duration=61, title="Show Final Chapter 1", prequel=2, sequel=4),
+        media(4, 1, fmt="SPECIAL", duration=85, title="Show Final Chapter 2", prequel=3),
+    ]
+    for m in chain:
+        for edge in m["relations"]["edges"]:
+            edge["node"]["format"] = chain[edge["node"]["id"] - 1]["format"]
+    client = LinkedClient({"Show": chain, "Show Season 2": chain[1:2]})
+    found = [resolve(client, FileInfo("Show", n, season=2)) for n in (16, 17, 18)]
+    assert [(i.anime_id, i.episode) for i in found] == [(2, 16), (3, 1), (4, 1)]
+
+
+def test_resolve_refuses_a_listed_season_of_a_show_kept_as_one_entry():
+    piece = media(1, None, title="Show", status="RELEASING")
+    client = LinkedClient({"Show": [piece], "Show Season 21": [piece]})
+    with pytest.raises(SkipUpdate):
+        resolve(client, FileInfo("Show", 5, season=21))
+    assert resolve(client, FileInfo("Show", 896, season=21)).episode == 896
+    long = [
+        media(1, 220, title="Show", sequel=2),
+        media(2, 500, title="Show Next", prequel=1, sequel=3),
+        media(3, 293, title="Child: Show Generations", prequel=2),
+    ]
+    assert resolve(LinkedClient({"Show": long}), FileInfo("Show", 10, season=2)).anime_id == 2
+    with pytest.raises(SkipUpdate):
+        resolve(LinkedClient({"Show": long}), FileInfo("Show", 10, season=3))
+    with pytest.raises(SkipUpdate):
+        resolve(LinkedClient({"Show Next": [long[1], long[0]]}), FileInfo("Show Next", 10, season=2))
+
+
+def test_resolve_part_of_a_one_cour_season_is_the_second_season():
+    chain = [media(1, 13, title="Show", sequel=2), media(2, 12, title="Show 2nd Season", prequel=1)]
+    assert resolve(LinkedClient({"Show": chain}), FileInfo("Show", 3, part=2)).anime_id == 2
+
+
+def test_resolve_ova_of_the_first_season_is_the_one_named_like_the_file():
+    second = media(2, 10, fmt="OVA", title="Show\N{FULLWIDTH ASTERISK} OVA")
+    first = media(1, 8, fmt="OVA", title="Show OVA")
+    info = resolve(LinkedClient({"Show": [second, first]}), FileInfo("Show", 1, media_format="OVA"))
+    assert info.anime_id == 1
+
+
+def test_resolve_counts_seasons_by_date_when_the_sequels_fork():
+    first = media(1, 24, title="Show", start=2008, sequel=2)
+    first["relations"]["edges"].append({"relationType": "SEQUEL", "node": {"id": 3, "format": "TV"}})
+    later = [
+        media(2, 12, title="Show II", start=2010, prequel=1),
+        media(3, 10, title="Show: Circus", start=2014, prequel=1),
+        media(4, 11, title="Show: School", start=2024),
+    ]
+    client = LinkedClient({"Show": [first, *later]})
+    assert [resolve(client, FileInfo("Show", 5, season=n)).anime_id for n in (2, 3, 4)] == [2, 3, 4]
+    with pytest.raises(SkipUpdate):
+        resolve(client, FileInfo("Show", 5, season=5))
+
+
+def test_resolve_second_season_is_the_prequel_of_the_only_one_named_so():
+    third = {**media(3, 16, title="Wo de Qizi", prequel=2), "synonyms": ["My Wife Season 3"]}
+    client = LinkedClient({"My Wife": [third], "Wo": [media(2, 12, title="Wo de Qizi: Er")]})
+    assert resolve(client, FileInfo("My Wife", 5, season=2)).anime_id == 2
+
+
+def test_resolve_drops_results_that_have_nothing_of_the_title():
+    client = LinkedClient(
+        {
+            "Tales Season 2": [media(1, 39, title="Saiunkoku Tale 2nd Season")],
+            "Tales": [media(2, 26, title="Tales: Second Season")],
+            "Eruyase": [media(3, 1, fmt="ONA", title="Yaseruyagi")],
+        }
+    )
+    assert resolve(client, FileInfo("Tales", 5, season=2)).anime_id == 2
+    with pytest.raises(SkipUpdate):
+        resolve(client, FileInfo("Eruyase", 1))
+
+
+def test_resolve_ova_numbered_on_from_the_series():
+    series, ova = media(1, 13, title="Show"), media(2, 8, fmt="OVA", title="Show OVA")
+    client = LinkedClient({"Show": [series, ova]})
+    for file in (FileInfo("Show", 14), FileInfo("Show", 14, season=1, media_format="OVA")):
+        info = resolve(client, file)
+        assert (info.anime_id, info.episode) == (2, 1)
+
+
+def test_resolve_act_is_an_episode():
+    client = LinkedClient({"Mega Show": [media(1, 4, fmt="SPECIAL", title="Mega Show")]})
+    info = resolve(client, FileInfo("Mega Show Acte II", 1, unnumbered=True))
+    assert (info.anime_id, info.episode) == (1, 2)
+
+
+def test_resolve_misspelled_title_that_leads_back_to_itself_ends():
+    book = media(1, 12, title="Showing Butlers")
+    with pytest.raises(SkipUpdate):
+        resolve(
+            LinkedClient({"Showing Butler": [book], "Showing": [book]}), FileInfo("Showing Butler", 5, season=9)
+        )
+
+
+def test_resolve_season_named_for_two_entries_keeps_the_part_that_goes_on():
+    chain = [
+        {**media(1, 11, title="Show", sequel=2), "synonyms": ["Zeigen 2"]},
+        {**media(2, 13, title="Show II", prequel=1, sequel=3), "synonyms": ["Show Season 2"]},
+        media(3, 12, title="Show II Part 2", prequel=2),
+    ]
+    info = resolve(LinkedClient({"Show": chain}), FileInfo("Show", 15, season=2))
+    assert (info.anime_id, info.episode) == (3, 2)
+
+
+def test_resolve_season_of_a_longer_title_is_not_the_season_of_the_show():
+    chain = [
+        media(1, 75, title="Ace", sequel=2),
+        media(2, 51, title="Ace: Second Season", prequel=1, sequel=3),
+        media(3, 52, title="Ace act II", prequel=2, sequel=4),
+        media(4, 13, title="Ace act II: Second Season", prequel=3),
+    ]
+    client = LinkedClient({"Ace": chain, "Ace Season 2": chain[2:]})
+    assert resolve(client, FileInfo("Ace", 5, season=2)).anime_id == 2
+    major = [media(1, 25, title="Major 2nd Season 2"), media(2, 26, title="Major S2")]
+    assert resolve(LinkedClient({"Major Season 2": major}), FileInfo("Major", 5, season=2)).anime_id == 2
+
+
+def test_resolve_series_titled_exactly_so_is_not_left_for_a_prequel_with_a_subtitle():
+    arc = media(1, 13, title="Show: Golden Age", sequel=2)
+    series = media(2, 12, title="Show", prequel=1)
+    assert resolve(LinkedClient({"Show": [series, arc]}), FileInfo("Show", 5)).anime_id == 2
+
+
+def test_resolve_ova_named_so_goes_before_another_show_that_is_an_ova():
+    other = media(1, 7, title="Show", fmt="OVA")
+    ova = media(2, 3, title="Show OVA", fmt="OVA")
+    assert resolve(LinkedClient({"Show": [other, ova]}), FileInfo("Show", 2, media_format="OVA")).anime_id == 2
+
+
+def test_resolve_film_listed_as_an_ona_is_not_the_first_season():
+    chain = [
+        {**media(1, 26, title="Show", fmt="ONA", sequel=2), "duration": 20},
+        {**media(2, 175, title="Show 2", fmt="ONA", prequel=1), "duration": 20},
+    ]
+    film = {**media(3, 1, title="Show Movie: Blood", fmt="ONA"), "duration": 93}
+    info = resolve(LinkedClient({"Show": [*chain, film]}), FileInfo("Show", 100))
+    assert (info.anime_id, info.episode) == (2, 74)
+
+
+def test_resolve_seasons_sharing_only_a_particle_are_two_seasons():
+    chain = [
+        media(1, 13, title="Grisaia no Kajitsu", sequel=2),
+        media(2, 10, title="Grisaia no Rakuen", prequel=1, sequel=3),
+        media(3, 13, title="Grisaia: Phantom Trigger", prequel=2),
+    ]
+    client = LinkedClient({"Grisaia no Kajitsu": chain})
+    assert resolve(client, FileInfo("Grisaia no Kajitsu", 5, season=2)).anime_id == 2
+
+
+@pytest.mark.parametrize(
+    ("path", "anime_id"),
+    [
+        ("Gintama\N{DEGREE SIGN} - 05.mkv", 2),
+        ("Gintama' - 05.mkv", 3),
+        ("Gintama - 05.mkv", 1),
+        ("Gintama Season 3 Part 2 S01E05.mkv", 4),
+        ("Gintama.Season.3.Part.2.S01E05.1080p.WEB-DL.H.264-GRP.mkv", 4),
+        ("Gintama\N{DEGREE SIGN}/Season 1/05.mkv", 2),
+        ("Gintama Season 3 Part 2/Season 1/S01E05.mkv", 4),
+    ],
+)
+def test_resolve_title_spelled_just_like_an_entry_is_that_entry(path, anime_id):
+    chain = [
+        media(1, 201, title="Gintama", sequel=3),
+        media(3, 51, title="Gintama'", prequel=1, sequel=2),
+        media(2, 51, title="Gintama\N{DEGREE SIGN}", prequel=3, sequel=4),
+        media(4, 12, title="Gintama Season 3 Part 2", prequel=2),
+    ]
+    assert resolve(FakeClient(chain), parse_path(path)).anime_id == anime_id
+
+
+@pytest.mark.parametrize("path", ["Show - 05.mkv", "Show (TV) - 05.mkv", "Show S01E05.mkv"])
+def test_resolve_episode_is_of_the_series_not_of_the_ova_with_the_bare_title(path):
+    results = [media(1, 6, title="Show", fmt="OVA"), media(2, 25, title="Show (TV)")]
+    assert resolve(FakeClient(results), parse_path(path)).anime_id == 2
+
+
+def test_resolve_film_with_a_number_in_its_title():
+    film = media(1, 1, title="Digimon Adventure 02: Hurricane", fmt="MOVIE")
+    series = media(2, 54, title="Digimon Adventure")
+    info = resolve(
+        FakeClient(everything=[series, film]), parse_path("Digimon Adventure 02 Hurricane (2000) [BD].mkv")
+    )
+    assert (info.anime_id, info.episode) == (1, 1)
+
+
+def test_resolve_film_with_a_part_and_a_subtitle_is_not_that_part_of_the_series():
+    film = media(1, 1, title="Show: Part I: Crimson Bow", fmt="MOVIE")
+    chain = [media(2, 25, title="Show", sequel=3), media(3, 12, title="Show Season 2", prequel=2)]
+    assert (
+        resolve(FakeClient(everything=[*chain, film]), parse_path("Show Part I Crimson Bow (2014).mkv")).anime_id
+        == 1
+    )
+
+
+def test_resolve_season_counted_among_results_that_do_not_say_which_it_is():
+    chain = [
+        media(1, 24, title="Durarara!!", sequel=2),
+        media(2, 12, title="Durarara!!x2 Shou", prequel=1, sequel=3),
+        media(3, 12, title="Durarara!!x2 Ten", prequel=2),
+    ]
+    client = LinkedClient({"Durarara": chain, "Durarara Season 2": [chain[2], chain[1]]})
+    assert resolve(client, FileInfo("Durarara", 3, season=2)).anime_id == 2
+
+
+def test_resolve_a_few_episodes_between_seasons_are_a_season_unless_the_file_goes_past_them():
+    chain = [
+        media(1, 24, title="Show", sequel=2),
+        media(2, 4, title="Show: Signs", prequel=1, sequel=3),
+        media(3, 24, title="Show: Revival", prequel=2, sequel=4),
+        media(4, 24, title="Show: Knights", prequel=3, sequel=5),
+        media(5, 12, title="Show: Knights 2nd Season", prequel=4),
+    ]
+    client = LinkedClient({"Show": chain, "Show Season 2": [chain[4]]})
+    assert resolve(client, FileInfo("Show", 3, season=2)).anime_id == 2
+    assert resolve(client, FileInfo("Show", 10, season=2)).anime_id == 3

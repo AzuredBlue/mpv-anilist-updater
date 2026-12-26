@@ -2,11 +2,12 @@
 
 import logging
 import re
+import unicodedata
 from collections import UserDict
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from difflib import SequenceMatcher
-from itertools import takewhile
+from itertools import islice, takewhile
 from typing import Any
 
 from .api import AniListClient, media_title
@@ -20,6 +21,7 @@ Media = dict[str, Any]
 
 TIMES_SIGN = chr(0xD7)  # AniList writes "Durarara!!" sequels with it, which a search for "X2" doesn't find
 _TIMES = re.compile(r"\bx(?=\d\b)", re.IGNORECASE)
+_ACT = re.compile(r"\s+Acte?\s+(?P<n>\d|I{1,3}|IV|V)$", re.IGNORECASE)
 _HONORIFIC = re.compile(r"\b(\w{3,}?)(san|kun|chan|sama)\b", re.IGNORECASE)
 _MOVIE_NUMBER = re.compile(r"\bMovie\s+\d+\b", re.IGNORECASE)
 
@@ -33,6 +35,7 @@ _FORMAT_WORDS = re.compile(
 )
 SIMILAR = 0.85  # two titles spelled at least this alike are the same one
 SIMILAR_SEASON = 0.8  # and so are two a little less alike, when the entry also names the file's season
+SAME_WORD = 0.65  # a title of one word less alike than this is another word ("Eruyase", "Yaseruyagi")
 MIN_PREFIX = 8  # a title this long may be only the start of AniList's
 TV_FORMATS = {"TV", "TV_SHORT"}
 EXACT = 3  # the score of an entry titled exactly like the search
@@ -49,12 +52,20 @@ SEASON_FORMATS = MAIN_FORMATS | {"TV_SHORT"}
 # Shorter than this is a short, not a main season.
 MIN_DURATION = 21
 DEFAULT_SEASON_LENGTH = 12
+ONE_COUR = 13
+MAX_SPECIALS = 4
+# TV listings split an entry longer than this into seasons, of more than about this many episodes each
+LONG_RUNNING = 100
+LISTED_SEASON = 25
 
 
 def _is_series_start(media: Media) -> bool:
     duration = media.get("duration")
-    return media.get("format") in MAIN_FORMATS and (
-        duration > MIN_DURATION if duration is not None else media.get("status") == "RELEASING"
+    # A film can be listed as an ONA of one episode
+    return (
+        media.get("format") in MAIN_FORMATS
+        and (media["format"] == "TV" or media.get("episodes") != 1)
+        and (duration > MIN_DURATION if duration is not None else media.get("status") == "RELEASING")
     )
 
 
@@ -118,8 +129,18 @@ def _to_front(pool: list[Media], first: Media | None) -> list[Media]:
     return [first, *(m for m in pool if m is not first)] if first else pool
 
 
+def _headed(media: Media, title: str) -> bool:
+    """Whether one title of the entry is that title and a subtitle ("Demon Slayer: Kimetsu no Yaiba")."""
+    return any(fold_title(name.split(":")[0]) == fold_title(title) for name in media["title"].values() if name)
+
+
 def _choose(
-    user_list: list[Media], everything: list[Media], title: str, *, series: bool = False, marks: str = ""
+    user_list: list[Media],
+    everything: list[Media],
+    title: str,
+    *,
+    series: bool = False,
+    marks: str = "",
 ) -> list[Media]:
     """The results to read: the user's list, unless AniList's own results name the title better.
 
@@ -141,6 +162,9 @@ def _choose(
     pool = _to_front(pool, next(same, None))
     if series and pool and _score(pool[0], title) < EXACT:
         pool = _to_front(pool, next((m for m in pool if m["format"] in TV_FORMATS and _score(m, title)), None))
+        # "Demon Slayer" is another name of a short, "Onigiri", and the start of the title of the series
+        if _score(pool[0], title) and not _is_series_start(pool[0]):
+            pool = _to_front(pool, next((m for m in pool if _is_series_start(m) and _headed(m, title)), None))
     return pool
 
 
@@ -158,8 +182,9 @@ class _Graph(UserDict[int, Media]):
             self.update({i: m for i, m in found.items() if m.get("status") != "NOT_YET_RELEASED"})
 
 
-def _related(media: Media, relation: str, by_id: _Graph) -> list[Media]:
-    ids = [e["node"]["id"] for e in media.get("relations", {}).get("edges", []) if e["relationType"] == relation]
+def _related(media: Media, relation: str, by_id: _Graph, formats: set[str] | None = None) -> list[Media]:
+    nodes = [e["node"] for e in media.get("relations", {}).get("edges", []) if e["relationType"] == relation]
+    ids = [node["id"] for node in nodes if not formats or node.get("format") in formats]
     by_id.load(ids)
     return [by_id[i] for i in ids if i in by_id]
 
@@ -304,7 +329,8 @@ def _season_bases(media: Media, number: int) -> list[str]:
     ordinals = "|".join([rf"{number}(?:st|nd|rd|th)", *_SPELLED[number - 1 : number]])
     ends = "|".join([str(number), *list(ROMAN)[number - 1 : number]])
     season = re.compile(
-        rf"\b(?:(?:{ordinals}) (?:Season|Stage)|Season {number}|S{number})\b|\s(?:{ends})\s*$", re.IGNORECASE
+        rf"\b(?:(?:{ordinals}) (?:Season|Stage)(?!\s*\d)|Season {number}|S{number})\b|\s(?:{ends})\s*$",
+        re.IGNORECASE,
     )
     return [season.sub("", name) for name in _all_names(media) if season.search(name)]
 
@@ -320,8 +346,9 @@ def _names_part(media: Media, title: str, number: int) -> bool:
     return any(fold_title(name).startswith(fold_title(title)) and part.search(name) for name in _all_names(media))
 
 
+_NUMBERED_OTHERWISE = re.compile(r"\b(?:Part|Pt|Cour|Act|Movie|Film|Stage|Vol|OVA)\b", re.IGNORECASE)
 _ORDINALS = {*_SPELLED[1:], "2nd", "3rd", *(f"{n}th" for n in range(4, 11))}
-_MARKER = re.compile(r"season|part|cour|stage|the|\d+(?:st|nd|rd|th)?|[ivx]+")
+_MARKER = re.compile(r"season|part|cour|stage|the|of|and|no|to|wa|ga|ni|\d+(?:st|nd|rd|th)?|[ivx]+")
 
 
 def _common(names: list[list[str]]) -> int:
@@ -355,9 +382,68 @@ def _listed_seasons(series: list[Media]) -> list[list[Media]]:
     return seasons
 
 
+def _related_to_title(results: list[Media], file: FileInfo) -> list[Media]:
+    """The results, unless none has anything to do with the title ("Monogatari Series Season 2" -> "Saiunkoku ...")."""
+    if (file.season or 0) > 1 and not (file.part or file.media_format):
+        return results if any(_score(m, file.title) for m in results) else []
+    if " " in file.title or not file.title.isascii() or any(_score(m, file.title) for m in results):
+        return results
+    alike = (_similarity(_key(file.title), name) for m in results for name in _all_names(m))
+    return results if max(alike, default=1) >= SAME_WORD else []
+
+
 def _numbered_season(media: Media, number: int) -> bool:
     ordinal = re.compile(rf"\b(?:{number}(?:st|nd|rd|th) Season|Season {number})\b", re.IGNORECASE)
     return any(ordinal.search(name) for name in _all_names(media))
+
+
+def _of_a_later_title(media: Media, series: list[Media], number: int) -> bool:
+    """Whether it numbers the seasons of a sequel ("Show: Reboot 2nd Season", after "Show: Reboot")."""
+    bases = {fold_title(base) for base in _season_bases(media, number)}
+    later = tuple(fold_title(name) for m in series[1:] for name in m["title"].values() if name)
+    return any(base.startswith(later) for base in bases)
+
+
+def _called_season(media: Media, number: int) -> bool:
+    """Whether another name is a title and that number, no part or film ("KnY 3")."""
+    return any(
+        name.isascii() and re.fullmatch(rf"[^\W\d][^\d]*\s{number}", name) and not _NUMBERED_OTHERWISE.search(name)
+        for name in media.get("synonyms", [])
+    )
+
+
+def _finales(season: Media, graph: _Graph) -> list[Media]:
+    """The full-length specials a season ends with ("Attack on Titan" S04E29 is the first of The Final Chapters)."""
+    finales = []
+    while season and (
+        season := next(
+            (
+                m
+                for m in _related(season, "SEQUEL", graph, {"SPECIAL"})
+                if (m.get("duration") or 0) > MIN_DURATION and m not in finales
+            ),
+            None,
+        )
+    ):
+        finales.append(season)
+    return finales
+
+
+def _season_by_name(pool: list[Media], title: str, number: int, graph: _Graph) -> Media | None:
+    """A season that following the sequels doesn't reach, as they fork or the first one has another name."""
+    series = [m for m in pool if m["format"] in SEASON_FORMATS]
+    others = [m for m in series if _score(m, title) < EXACT]
+    if named := next((m for m in others if _names_season(m, title, number)), None):
+        return named
+    # "Be My Wife" is only the third season's name, and the second is its prequel
+    for later in range(number + 1, number + 3):
+        if named := next((m for m in others if _names_season(m, title, later)), None):
+            return next(islice(_sole_prequels(named, graph), later - number - 1, None), None)
+    # "Black Butler" has two sequels, so its series are counted by date
+    listed = [m for m in series if _is_series_start(m) and (_headed(m, title) or _names_season(m, title, 2))]
+    listed.sort(key=lambda m: _start_year(m) or 0)
+    forked = any(len(_related(m, "SEQUEL", graph, MAIN_FORMATS)) > 1 for m in listed)
+    return listed[number - 1] if forked and len(listed) >= number else None
 
 
 def _nth_season(
@@ -379,21 +465,35 @@ def _nth_season(
                 return None if found else _to_info(named, file.episode, file)
         # Counted from the first season named like the title, whichever one the search ranks first
         seasons = main_series(pool, file.title, client.related) or []
-        listed = _listed_seasons(seasons)
+        # A lone episode between seasons is no season
+        listed = [s for s in _listed_seasons(seasons) if sum(m.get("episodes") or ONE_COUR for m in s) > 1]
+        # and a file past the few of "Nanatsu no Taizai: Seisen no Shirushi" counts them as specials, as TV listings do
+        if sum(m.get("episodes") or file.episode for m in (listed[number - 1 : number] or [[]])[0]) < file.episode:
+            listed = [s for s in listed if sum(m.get("episodes") or ONE_COUR for m in s) > MAX_SPECIALS] or listed
         # Some count every entry ("Mushishi Zoku Shou 2" as S03)
         group = listed[number - 1] if len(listed) >= number else seasons[number - 1 : number]
-        # AniList splits some seasons in two, so one named "4th Season" is the fourth whatever its place
-        named = next((s for s in seasons if _numbered_season(s, number)), None)
-        # A season split in two is numbered on from its first entry ("Stone Ocean Part 2" is S05E13 and on)
-        if (not named or named in group) and (located := locate_episode(group, file.episode)):
-            return _to_info(*located, file)
-        # or from the first season, as long as that lands in this one ("[HorribleSubs] Shingeki no Kyojin S3 - 38")
-        before = (
-            sum(m.get("episodes") or 0 for g in listed[: number - 1] for m in g) if len(listed) >= number else 0
+        # and "KnY 2" is two entries, so the third season is not the third entry
+        numbered = next(
+            (s for s in seasons if _numbered_season(s, number) and not _of_a_later_title(s, seasons, number)), None
         )
-        landed = 0 < before < file.episode and locate_episode(group, file.episode - before)
-        if (not named or named in group) and landed:
-            return _to_info(*landed, file)
+        called = [] if numbered else [s for s in seasons if _called_season(s, number)]
+        group = [s for s in seasons if s in called or (s in group and group[0] in called)] if called else group
+        # An entry named as that season of the title outranks the count ("Monogatari Series: Second Season")
+        others = (m for m in pool if m["format"] in SEASON_FORMATS and _score(m, file.title) < EXACT)
+        explicit = next((m for m in others if _names_season(m, file.title, number)), None)
+        group = [explicit] if explicit and explicit not in group else group
+        # AniList splits some seasons in two, so one named "4th Season" is the fourth whatever its place
+        named = explicit or numbered
+        # A season split in two is numbered on from its first entry ("Stone Ocean Part 2" is S05E13 and on)
+        if group and (not named or named in group):
+            # or from the first season, as long as that lands in this one ("[HorribleSubs] Shingeki no Kyojin S3 - 38")
+            passed = seasons[: seasons.index(group[0])] if group[0] in seasons else []
+            before = sum(m.get("episodes") or 0 for m in passed)
+            landed = 0 < before < file.episode and locate_episode(group, file.episode - before)
+            finale = locate_episode([*group, *_finales(group[-1], graph)], file.episode)
+            if located := locate_episode(group, file.episode) or finale or landed:
+                return _to_info(*located, file)
+        named = named or _season_by_name(pool, file.title, number, graph)
         if named and (not named.get("episodes") or file.episode <= named["episodes"]):
             return _to_info(named, file.episode, file)
     return None
@@ -408,7 +508,11 @@ def _formats(file: FileInfo) -> list[str]:
 def _first(results: list[Media], file: FileInfo) -> Media:
     """The best match; a later season goes before its specials, which "Show Season 2" also matches."""
     if (file.season or 0) > 1 and not (file.part or file.media_format):
-        return next((m for m in results if m["format"] in SEASON_FORMATS), results[0])
+        seasons = [m for m in results if m["format"] in SEASON_FORMATS]
+        named = [m for m in seasons if _names_season(m, file.title, file.season or 0)]
+        # "White Album 2nd Season", not "White Album 2"
+        named.sort(key=lambda m: not _numbered_season(m, file.season or 0))
+        return next(iter(named or seasons), results[0])
     return results[0]
 
 
@@ -530,6 +634,8 @@ def _tail_season(client: AniListClient, file: FileInfo, formats: list[str]) -> A
 
 def _respelled(client: AniListClient, file: FileInfo, formats: list[str]) -> AnimeInfo | None:
     """Resolve again under the spelling AniList uses, for a title nothing else found."""
+    if file.respelled:
+        return None
     spelled = []
     # Only the name that opens the title: "The Apothecary Diaries" has no possessive in it, and "Tennis II" is AniList's
     # own spelling: "Tenni's II" would only be respelled back to it, forever
@@ -544,7 +650,7 @@ def _respelled(client: AniListClient, file: FileInfo, formats: list[str]) -> Ani
     if closest and not (TIMES_SIGN in file.title and _TIMES.search(closest.title)):
         spelled.append(closest)
     for respelled in spelled:
-        if info := _retry(client, file, respelled):
+        if info := _retry(client, file, replace(respelled, respelled=True)):
             return replace(info, absolute_episode=file.episode)
     return None
 
@@ -720,6 +826,44 @@ def _pinned_by_year(season: Media, first: Media, file: FileInfo) -> bool:
     )
 
 
+def _remake(first: Media, title: str, file: FileInfo, graph: _Graph) -> AnimeInfo | None:
+    """The newest series of the same title, when nothing in the file tells them apart ("Hunter x Hunter - 05").
+
+    A subtitle tells it apart ("Trigun Stampede"), unless it is the file's title ("...: FULLMETAL ALCHEMIST").
+    """
+    if file.year or (file.season or 0) > 1 or file.part or file.media_format or _watching(first):
+        return None
+    if first["format"] not in SEASON_FORMATS:
+        return None
+
+    def same_title(media: Media) -> bool:
+        dated = {fold_title(n[:-6]) for n in _all_names(media) if n.endswith(f"({_start_year(media)})")}
+        ends = {fold_title(n.split(":")[-1]) for n in media["title"].values() if n}
+        names, folded = _stems(media) | dated, fold_title(unicodedata.normalize("NFKC", title))
+        # "Mahou Sensei Negima!" is not "Negima!?", though both are "Negima" in English
+        named = (
+            folded not in {*_stems(first), *map(fold_title, _all_names(first))}
+            or folded in names
+            or _headed(media, title)
+        )
+        return (named and bool(names & _stems(first))) or folded in ends
+
+    began = _start_year(first) or 0
+    remakes = [
+        m
+        for m in _related(first, "ALTERNATIVE", graph, MAIN_FORMATS)
+        if _is_series_start(m)
+        and (_start_year(m) or 0) > began
+        and same_title(m)
+        and (m["format"] == "TV" or first["format"] != "TV")
+    ]
+    for remake in sorted(remakes, key=lambda m: _start_year(m) or 0, reverse=True):
+        if located := locate_episode(main_series([], None, graph.fetch, remake), file.episode):
+            log.info("Newest series of that title: %s", media_title(remake))
+            return _to_info(*located, file)
+    return None
+
+
 def _longer_match(results: list[Media], first: Media, file: FileInfo) -> Media | None:
     """An entry with the same name and format that is long enough ("Show (2006)" has 14 episodes, "Show (2009)" 28).
 
@@ -751,10 +895,35 @@ def _longer_match(results: list[Media], first: Media, file: FileInfo) -> Media |
     )
 
 
+def _unlisted_season(client: AniListClient, info: AnimeInfo, file: FileInfo) -> bool:
+    """Whether the file's season is one that only TV listings have, of a show AniList keeps as one long entry.
+
+    AniList's own numbering goes first, so "Bleach S02E03" is of the second entry, "Bleach: Sennen Kessen-hen". But
+    "One Piece S21E05" is no episode 5, and "Naruto S03E10" is not of the third entry, "Boruto". A number too high for
+    the season is counted from the first episode ("One Piece S21E896"), as is one that was already placed so.
+    """
+    number = file.season or 0
+    media = client.related([info.anime_id]).get(info.anime_id) if number > 1 and not file.part else None
+    if not media or info.episode != file.episode or media["format"] not in MAIN_FORMATS:
+        return False
+    if _names_season(media, file.title, number):
+        return False
+    graph = _Graph([media], client.related)
+    earlier = [*_sole_prequels(media, graph)]
+    if _numbered_season(media, number) and not _of_a_later_title(media, earlier[::-1], number):
+        return False
+    # "Naruto Shippuden S02" is not the second entry, though that is "Naruto Shippuden"
+    named = _score(media, file.title) < EXACT and any(n.startswith(fold_title(file.title)) for n in _titles(media))
+    if named and _depth(media, graph) == number:
+        return False
+    if any((m.get("episodes") or 0) > LONG_RUNNING for m in earlier):
+        return True
+    long_running = (media.get("episodes") or LONG_RUNNING + 1) > LONG_RUNNING
+    return long_running and _depth(media, graph) < number and file.episode <= LISTED_SEASON * (number - 1)
+
+
 def resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
     """Search AniList for a file's anime, preferring the user's list.
-
-    Nothing matching the title, or an absolute episode that fits no season, raises `SkipUpdate`.
 
     Args:
         client (AniListClient): AniList access.
@@ -762,7 +931,19 @@ def resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
 
     Returns:
         AnimeInfo: The entry and the file's episode relative to it.
+
+    Raises:
+        SkipUpdate: If nothing matches the title, or the season or an absolute episode fits no entry.
     """
+    info = _resolve(client, file)
+    if _unlisted_season(client, info, file):
+        raise SkipUpdate(
+            f"AniList has no season {file.season} of {info.anime_name} to count episode {file.episode} in."
+        )
+    return info
+
+
+def _resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
     # A part past a later season is the story arc ("JoJo's Bizarre Adventure Part 7: Steel Ball Run S06E05")
     # and the first part of a later season is found like the season
     if file.part and file.season and (1 < file.season < file.part or file.part == 1 < file.season):
@@ -770,6 +951,17 @@ def resolve(client: AniListClient, file: FileInfo) -> AnimeInfo:
     formats = _formats(file)
     if file.absolute and file.absolute != file.episode and (info := _by_absolute(client, file, formats)):
         return info
+    # "Show 2nd Season Part 2 S01E05" and the film "Show Part I: Subtitle" are named in full
+    if (file.part or (file.season and file.unnumbered)) and _spelling(file.spelled) != _spelling(file.query):
+        pool = client.search(_bare(file.spelled), None, DEFAULT_FORMATS)[1] if file.spelled else []
+        if named := _spelled_so(pool, file):
+            return _to_info(named, file.episode, file)
+    # "Digimon Adventure 02 The Beginning (2023)" and "Golgo 13 (1983)": the number is the title's
+    if not file.unnumbered and re.search(rf"\b0*{file.episode}\s+\S", file.spelled):
+        film = replace(file, episode=1, unnumbered=True)
+        pool = client.search(_bare(file.spelled), None, DEFAULT_FORMATS)[1]
+        if (named := _spelled_so(pool, film)) and named["format"] == "MOVIE":
+            return _to_info(named, 1, file)
     if file.arc and (info := _by_arc(client, file, formats)):
         return info
     # "Show S2/Show - 13" counted from the first season lands in a later one; else it is the folder's own number.
@@ -811,12 +1003,17 @@ def _linked_part(first: Media, file: FileInfo, results: list[Media], graph: _Gra
     if of_season:
         start = _first_season(first, graph, file.title, SEASON_FORMATS) if number == 1 else first
         parts = (main_series(results, file.title, graph.fetch, start) or [])[file.part - 1 :]
+        # "Fate Zero Part 2" is its second season: a season of one cour has no parts
+        one_cour = 0 < (start.get("episodes") or 0) <= ONE_COUR
+        if not file.season and one_cour and parts and _numbered_season(parts[0], file.part):
+            return parts[0]
         if number == 1 or (parts and named(parts[0])):
             return parts[0] if parts and named(parts[0]) else first
     # "Food Wars S03 Part 2" is "The Third Plate: Totsuki Train Arc", so the seasons are counted; and "JoJo S02 Part 2"
     # finds "Stone Ocean Part 2", of the fifth
     seasons = main_series(results, file.title, graph.fetch) or []
     group = next(iter(_listed_seasons(seasons)[number - 1 :]), [])
+    group = group + _finales(group[-1], graph) if group else group
     numbered = next((m for m in seasons if _numbered_season(m, number)), None)
     counted = len(group) >= file.part and (not numbered or numbered in group)
     if counted and (first in seasons if named(first) else first in seasons[:1] + group):
@@ -844,6 +1041,31 @@ def _times_sign(client: AniListClient, file: FileInfo, formats: list[str]) -> An
     if not _TIMES.search(file.title):
         return None
     return _retry(client, file, replace(file, title=_TIMES.sub(TIMES_SIGN, file.title)), formats)
+
+
+def _after_series(client: AniListClient, file: FileInfo, ova: Media | None = None) -> AnimeInfo | None:
+    """The only OVA of a show, numbered on from its last episode ("Show - 14" or "Show - 14 (OVA)" after 13)."""
+    if (file.season or 1) > 1 or file.part or file.media_format not in {None, "OVA"}:
+        return None
+    for pool in client.search(file.title, file.year, DEFAULT_FORMATS):
+        series = [m for m in pool if m["format"] in SEASON_FORMATS and _score(m, file.title) == EXACT]
+        series.sort(key=lambda m: _start_year(m) or 0)
+        ovas = [ova] if ova else [m for m in pool if m["format"] == "OVA" and _names(m, file.title)]
+        if not series or len(ovas) != 1 or not series[0].get("episodes"):
+            continue
+        if 0 < (relative := file.episode - series[0]["episodes"]) <= (ovas[0].get("episodes") or 0):
+            return _to_info(ovas[0], relative, file)
+    return None
+
+
+def _act(client: AniListClient, file: FileInfo) -> AnimeInfo | None:
+    """The episode an act is on AniList ("Mega Evolution - Act II" is the second of "Mega Evolution")."""
+    match = _ACT.search(file.title) if file.unnumbered else None
+    if not match:
+        return None
+    number = ROMAN.get(match["n"].upper()) or int(match["n"])
+    info = _retry(client, file, replace(file, title=file.title[: match.start()], episode=number, unnumbered=False))
+    return info if info and info.episode == number else None
 
 
 def _numbered_extra(results: list[Media], file: FileInfo) -> AnimeInfo | None:
@@ -937,7 +1159,17 @@ def _plainly_named(results: list[Media], file: FileInfo) -> list[Media]:
     if not file.media_format:
         return results
     wanted = _key(file.title)
-    return _to_front(results, next((m for m in results if any(_key(n) == wanted for n in _all_names(m))), None))
+    plain = [m for m in results if any(_key(n) == wanted for n in _all_names(m))]
+    # "Show\N{FULLWIDTH ASTERISK} OVA" is of the second season
+    words = " ".join(file.title.casefold().split())
+    same = [
+        m
+        for m in plain
+        if any(" ".join(_FORMAT_WORDS.sub(" ", n).casefold().split()) == words for n in _all_names(m))
+    ]
+    # and "Show OVA" goes before another show that is an OVA itself
+    same.sort(key=lambda m: (media_title(m) or "").casefold() != f"{words} {file.media_format}".casefold())
+    return _to_front(results, next(iter(same if (file.season or 1) == 1 and same else plain), None))
 
 
 def _is_subtitle(text: str) -> bool:
@@ -997,24 +1229,84 @@ def _shorter_title(
     return None
 
 
+def _series_first(results: list[Media], file: FileInfo) -> list[Media]:
+    """An episode is of the series "JoJo no Kimyou na Bouken (TV)", not of the OVA "JoJo no Kimyou na Bouken"."""
+    if file.media_format or file.unnumbered or not results or results[0]["format"] in SEASON_FORMATS:
+        return results
+    title = fold_title(file.query)
+    return _to_front(results, next((m for m in results if m["format"] in TV_FORMATS and title in _stems(m)), None))
+
+
+def _spelling(title: str) -> str:
+    """A title with its signs, less what a filename can't hold or writes otherwise."""
+    title = re.sub(r"\s+-\s+|[<>:\"/\\|?*]", " ", title.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'"))
+    return " ".join(title.casefold().split())
+
+
+def _bare(title: str) -> str:
+    return re.sub(r"\s*\([^)]*\)$", "", title)
+
+
+def _spelled_so(results: list[Media], file: FileInfo) -> Media | None:
+    """The only entry titled just as the file writes it, signs and all ("Gintama\N{DEGREE SIGN}", "Show (TV)")."""
+    if not file.spelled or (file.folder_season and not file.untitled):
+        return None
+    # "Show (Movie)" is a title, and "Show (BD 1080p)" isn't
+    for spelled in dict.fromkeys((_spelling(file.spelled), _spelling(_bare(file.spelled)))):
+        same = [m for m in results if any(_spelling(n) == spelled for n in m["title"].values() if n)]
+        if len(same) == 1:
+            fits = file.episode <= (same[0].get("episodes") or file.episode)
+            series = [_spelling(_bare(n)) for m in results if m["format"] in TV_FORMATS for n in _all_names(m)]
+            # "Arslan Senki - 05" is of the series, though the title is the OVA's
+            one_off = same[0]["format"] not in SEASON_FORMATS and not (file.media_format or file.unnumbered)
+            return same[0] if fits and not (one_off and spelled in series) else None
+    return None
+
+
 def _resolve_title(  # ruff: ignore[too-many-return-statements]
     client: AniListClient, file: FileInfo, formats: list[str]
 ) -> AnimeInfo:
     user_list, everything = client.search(file.query, file.year, formats)
-    results = _choose(user_list, everything, file.query, series=not file.media_format, marks=file.marks)
+    results = _choose(
+        user_list,
+        everything,
+        file.query,
+        series=not file.media_format,
+        marks=file.marks,
+    )
+    results = _series_first(results, file)
     results = _with_alt_title(_by_subtitle(client, file, _plainly_named(results, file), formats), file)
     if not results and (others := [f for f in _wider(formats, file) if f not in formats]):
         results = [
             m for m in _choose(*client.search(file.query, file.year, others), file.query) if _score(m, file.query)
         ]
+    results = _related_to_title(results, file)
+    spelled = _spelled_so(results, file)
     # "Show Season 2" can match only the specials of the second season
     later_season = (file.season or 0) > 1 and not (file.part or file.media_format)
     no_season = later_season and not any(m["format"] in SEASON_FORMATS for m in results)
     # AniList's search ignores "Season", so "JoJo Season 6" finds the story arc "JoJo Part 6": count the seasons
     number = file.season or 0
-    parts = later_season and not any(_names_season(m, file.title, number) for m in results)
-    parts = parts and any(_names_part(m, file.title, number) for m in results)
-    counted = not results or no_season
+    parts = (
+        bool(results)
+        and later_season
+        and not spelled
+        and not any(_names_season(m, file.title, number) for m in results)
+    )
+    # and "Diamond no Ace Season 2" finds the second season of "act II"
+    parts = parts and (
+        any(_names_part(m, file.title, number) for m in results) or any(_season_bases(m, number) for m in results)
+    )
+    counted = not results or (no_season and not spelled)
+    # "Durarara Season 2" finds every "Durarara!!x2" season, and counting tells which comes first
+    if (
+        later_season
+        and not (counted or parts or spelled)
+        and not _score(first := _first(results, file), file.query)
+    ):
+        info = None if _names_season(first, file.title, number) else _nth_season(client, file, formats, found=True)
+        if info and info.anime_id in {m["id"] for m in results}:
+            return info
     if (counted or parts) and (info := _nth_season(client, file, formats, found=not counted)):
         log.info("Season %s found by counting sequels: %s", file.query, info.anime_name)
         return info
@@ -1036,7 +1328,9 @@ def _resolve_title(  # ruff: ignore[too-many-return-statements]
             return info
         results = _variants(client, file, formats, _shortened(file))
     if not results:
-        if info := _absolute_from_base(client, file) or _tail_season(client, file, formats):
+        if info := (
+            _absolute_from_base(client, file) or _tail_season(client, file, formats) or _act(client, file)
+        ):
             return info
         raise SkipUpdate(f"Couldn't find an anime from this title! ({file.query}). Is it in your list?")
 
@@ -1058,21 +1352,30 @@ def _resolve_title(  # ruff: ignore[too-many-return-statements]
         raise SkipUpdate(f"Couldn't find that season! ({file.query}).")
     first = part or first
     seasons = _season_formats(first)
-    if not (dated or (file.season or 0) > 1 or file.part) and first["format"] in seasons:
+    if spelled and not _watching(first):
+        first = spelled
+    elif not (dated or (file.season or 0) > 1 or file.part) and first["format"] in seasons:
         # AniList may rank a later season first; the user's list can lack the ones between
         started = first
         first = _first_season(
             first, graph, file.title, seasons, lambda m: _watching(m) or _loses_marks(m, graph, file.marks)
         )
         # "One Punch Man (2025) - 05" is the season that began in 2025, not the first season of the show
-        if _pinned_by_year(started, first, file):
+        # and "Berserk" is the series of 2016, not the "Golden Age Arc" before it
+        renamed = _score(started, file.title) == EXACT > _score(first, file.title)
+        if renamed or _pinned_by_year(started, first, file):
             first = started
+    if remake := _remake(first, _bare(file.spelled) if spelled else file.title, file, graph):
+        return remake
     if info := (
         _fit(results, first, file, graph)
         or _absolute_from_base(client, file)
         or (later_season and _nth_season(client, file, formats, found=True))
     ):
         log.info("Final guessed anime: %s", info.anime_name)
+        return info
+
+    if first["format"] == "OVA" and file.media_format and (info := _after_series(client, file, first)):
         return info
 
     # The episode exceeds the season, so it is probably absolute. The user's list may lack some seasons.
@@ -1103,6 +1406,7 @@ def _resolve_title(  # ruff: ignore[too-many-return-statements]
         or _number_in_title(client, file)
         or _without_folder_season(client, file)
         or _shorter_title(client, file, formats, results)
+        or _after_series(client, file)
     ):
         return info
     raise SkipUpdate(f"No valid seasons found for '{file.query}'.")
