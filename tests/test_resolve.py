@@ -1384,6 +1384,47 @@ def test_resolve_keeps_the_old_series_next_to_a_remake_with_a_subtitle_or_when_w
     assert resolve(LinkedClient({"Show": [watching, remake]}), FileInfo("Show", 5)).anime_id == 1
 
 
+@pytest.mark.parametrize(
+    ("old", "old_season_2", "new", "episode", "expected"),
+    [
+        (None, None, None, 5, 3),
+        ("COMPLETED", ("CURRENT", 4), None, 23, 2),  # goes on into the old second season
+        (("CURRENT", 4), None, ("CURRENT", 4), 5, 3),
+        (("REPEATING", 4), None, ("COMPLETED", 24), 5, 1),
+        (("PAUSED", 4), None, None, 5, 1),
+        (("PAUSED", 4), None, None, 9, 3),  # not the next episode of the old one
+        (("PLANNING", 0), None, None, 1, 3),
+        (("DROPPED", 4), None, None, 5, 3),
+    ],
+)
+def test_resolve_edition_the_user_follows_goes_before_the_newest(old, old_season_2, new, episode, expected):
+    def listed(entry, state):
+        status, progress = (state, entry["episodes"]) if isinstance(state, str) else state or (None, 0)
+        return {**entry, "mediaListEntry": {"status": status, "progress": progress} if status else None}
+
+    entries = [
+        listed(alternative(media(1, 18, title="Show", start=1989, sequel=2), 3), old),
+        listed(media(2, 143, title="Show: Battle", start=1989, prequel=1), old_season_2),
+        listed(alternative(media(3, 24, title="Show (2024)", start=2024), 1), new),
+    ]
+    for order in (entries, entries[::-1]):
+        assert resolve(LinkedClient({"Show": order}), FileInfo("Show", episode)).anime_id == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "synonyms", "expected"),
+    [
+        ("Show: Merchant", ["Show (2024)"], 2),
+        ("Show: Brotherhood", [], 1),
+        ("Other Name", ["Show (2024)"], 1),
+    ],
+)
+def test_resolve_edition_with_a_subtitle_counts_only_when_it_is_also_named_by_its_year(title, synonyms, expected):
+    old = alternative(media(1, 13, title="Show", start=2008), 2)
+    new = {**alternative(media(2, 25, title=title, start=2024), 1), "synonyms": synonyms}
+    assert resolve(LinkedClient({"Show": [old, new]}), FileInfo("Show", 5)).anime_id == expected
+
+
 def test_resolve_prefers_the_series_whose_title_starts_so_over_a_short_with_that_synonym():
     short = {**media(1, 13, fmt="TV_SHORT", duration=4, title="Onigiri"), "synonyms": ["Demon Slayer"]}
     series = media(2, 26, title="Demon Slayer: Kimetsu no Yaiba")

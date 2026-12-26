@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from difflib import SequenceMatcher
 from itertools import islice, takewhile
+from operator import itemgetter
 from typing import Any
 
 from .api import AniListClient, media_title
@@ -826,42 +827,62 @@ def _pinned_by_year(season: Media, first: Media, file: FileInfo) -> bool:
     )
 
 
+def _same_title(media: Media, first: Media, title: str) -> bool:
+    """Whether another edition has the file's title, apart from its year ("Show (2024)")."""
+
+    def bases(entry: Media) -> set[str]:
+        year = re.compile(rf"\(?\b{_start_year(entry)}\b\)?|\(TV\)")
+        return {fold_title(year.sub("", name)) for name in entry["title"].values() if name}
+
+    folded = fold_title(unicodedata.normalize("NFKC", title))
+    # A file can shorten the title ("Ranma"), so the editions are compared with each other
+    wanted = {folded} if folded in map(fold_title, _all_names(first)) else bases(first)
+    # "Spice and Wolf: Merchant ..." is "Spice and Wolf (2024)" too, but "Fullmetal Alchemist: Brotherhood" is itself
+    dated = _headed(media, title) and any(
+        fold_title(name) == f"{folded}{_start_year(media)}" for name in _all_names(media)
+    )
+    return dated or bool(wanted & bases(media))
+
+
+def _followed(media: Media, episode: int) -> int:
+    """How surely the user is on this entry: 2 when watching it, 1 when it was paused just before the episode."""
+    entry = media.get("mediaListEntry") or {}
+    paused = entry.get("status") == Status.PAUSED and entry.get("progress", 0) + 1 == episode
+    return 2 if _watching(media) else int(paused)
+
+
 def _remake(first: Media, title: str, file: FileInfo, graph: _Graph) -> AnimeInfo | None:
-    """The newest series of the same title, when nothing in the file tells them apart ("Hunter x Hunter - 05").
+    """Another series of the same title, when nothing in the file tells them apart ("Ranma - 05").
 
-    A subtitle tells it apart ("Trigun Stampede"), unless it is the file's title ("...: FULLMETAL ALCHEMIST").
+    The one the user is watching, else the newest that has the episode.
     """
-    if file.year or (file.season or 0) > 1 or file.part or file.media_format or _watching(first):
+    if (
+        file.year
+        or (file.season or 0) > 1
+        or file.part
+        or file.media_format
+        or first["format"] not in SEASON_FORMATS
+    ):
         return None
-    if first["format"] not in SEASON_FORMATS:
-        return None
-
-    def same_title(media: Media) -> bool:
-        dated = {fold_title(n[:-6]) for n in _all_names(media) if n.endswith(f"({_start_year(media)})")}
-        ends = {fold_title(n.split(":")[-1]) for n in media["title"].values() if n}
-        names, folded = _stems(media) | dated, fold_title(unicodedata.normalize("NFKC", title))
-        # "Mahou Sensei Negima!" is not "Negima!?", though both are "Negima" in English
-        named = (
-            folded not in {*_stems(first), *map(fold_title, _all_names(first))}
-            or folded in names
-            or _headed(media, title)
-        )
-        return (named and bool(names & _stems(first))) or folded in ends
-
-    began = _start_year(first) or 0
-    remakes = [
+    others = [
         m
         for m in _related(first, "ALTERNATIVE", graph, MAIN_FORMATS)
         if _is_series_start(m)
-        and (_start_year(m) or 0) > began
-        and same_title(m)
+        and _same_title(m, first, title)
         and (m["format"] == "TV" or first["format"] != "TV")
     ]
-    for remake in sorted(remakes, key=lambda m: _start_year(m) or 0, reverse=True):
-        if located := locate_episode(main_series([], None, graph.fetch, remake), file.episode):
-            log.info("Newest series of that title: %s", media_title(remake))
-            return _to_info(*located, file)
-    return None
+    if not others:
+        return None
+    editions = [
+        ((_followed(*located), _start_year(m) or 0), m is not first, located)
+        for m in [first, *others]
+        if (located := locate_episode(main_series([], None, graph.fetch, m), file.episode))
+    ]
+    (followed, _), other, located = max(editions, key=itemgetter(0), default=((0, 0), False, None))
+    if not (followed or other):
+        return None
+    log.info("Several series of that title, taking %s", media_title(located[0]))
+    return _to_info(*located, file)
 
 
 def _longer_match(results: list[Media], first: Media, file: FileInfo) -> Media | None:
