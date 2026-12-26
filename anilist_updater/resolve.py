@@ -156,7 +156,9 @@ class _Graph(UserDict[int, Media]):
     def load(self, ids: list[int]) -> None:
         if self.fetch and (missing := [i for i in ids if i not in self]):
             try:
-                self.update(self.fetch(missing))
+                # An announced sequel has no episodes yet, and the searches leave it out too
+                found = self.fetch(missing)
+                self.update({i: m for i, m in found.items() if m.get("status") != "NOT_YET_RELEASED"})
             except AniListError as error:
                 if error.retryable:
                     raise
@@ -494,7 +496,7 @@ def _alternatives(file: FileInfo) -> list[str]:
     title, season, part = file.title, file.season or 0, file.part or 0
     texts = []
     if part:
-        texts += [f"{title} Season {season}" if season > 1 else title]
+        texts += [f"{title} Season {season}"] if season > 1 else []
         texts += [f"{title} Part {part}"] if part > 1 else []
     texts.append(title)
     if variant := {2: ("II", "nd"), 3: ("III", "rd"), 4: ("IV", "th")}.get(season):
@@ -558,7 +560,9 @@ def _respelled(client: AniListClient, file: FileInfo, formats: list[str]) -> Ani
     ):
         spellings = []
     spelled = [replace(file, title=title) for title in spellings]
-    if closest := _closest(client, file, formats):
+    closest = _closest(client, file, formats)
+    # Nor is "Show x2" tried for a title that already has the times sign: _times_sign would turn it back, forever
+    if closest and not (TIMES_SIGN in file.title and _TIMES.search(closest.title)):
         spelled.append(closest)
     for respelled in spelled:
         try:

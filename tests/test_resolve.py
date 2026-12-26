@@ -1312,3 +1312,34 @@ def test_resolve_second_season_of_an_arc_is_the_next_season(season, episode, fou
 
     info = resolve(Client(everything=series), FileInfo("Diamond no Ace", episode, season=season))
     assert (info.anime_id, info.episode) == found
+
+
+def test_resolve_part_of_the_first_season_is_that_part():
+    """ "Show S01 Part 2" found the bare "Show" first, and updated part 1."""
+    first, second = media(1, 12, title="Show", sequel=2), media(2, 12, title="Show Part 2", prequel=1)
+    client = ByTitleClient({"Show": [first, second], "Show Part 2": [second]})
+    info = resolve(client, FileInfo("Show", 3, season=1, part=2))
+    assert (info.anime_id, info.episode) == (2, 3)
+
+
+def test_resolve_numbering_does_not_go_on_into_a_sequel_that_is_not_out():
+    announced = media(2, None, title="Show 2nd Season", prequel=1, status="NOT_YET_RELEASED")
+    first = media(1, 12, title="Show", sequel=2)
+
+    class Client(FakeClient):
+        def related(self, ids):
+            return {2: announced} if 2 in ids else {}
+
+    with pytest.raises(SkipUpdate):
+        resolve(Client(everything=[first]), FileInfo("Show", 13))
+    extra = media(3, 1, fmt="OVA", title="Show Episode 13")
+    assert resolve(Client(everything=[first, extra]), FileInfo("Show", 13)).anime_id == 3
+
+
+def test_resolve_episode_past_a_title_anilist_spells_with_an_x_is_not_found():
+    """The times sign and the "x" were tried in turn, forever."""
+    entry = media(1, 12, title="Sample x2 Show")
+    client = ByTitleClient({"Sample x2 Show": [entry], "Sample": [entry], "Sample Show": [entry]})
+    client.found |= {f"Sample {TIMES_SIGN}2": [entry]}
+    with pytest.raises(SkipUpdate):
+        resolve(client, FileInfo("Sample x2 Show", 13))
