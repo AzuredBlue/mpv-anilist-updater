@@ -1222,3 +1222,93 @@ def test_resolve_special_is_searched_without_the_word_for_its_format():
     client = ByTitleClient({"Kobato": [special]})
     info = resolve(client, FileInfo("Kobato Specials", 2, media_format="SPECIAL"))
     assert (info.anime_id, info.episode) == (1, 2)
+
+
+def test_resolve_later_series_named_exactly_is_not_every_later_season():
+    """ "The Prince of Tennis II" S05 updated its first season, the second series of the show."""
+    first = media(1, 178, title="Tennis", sequel=2)
+    second = media(2, 13, title="Tennis II", prequel=1, sequel=3)
+    third = media(3, 13, title="Tennis World Cup", prequel=2)
+
+    class Client(FakeClient):
+        def search(self, title, year, formats):
+            return ([], []) if "Season" in title else ([], [second, first, third])
+
+    assert resolve(Client(), FileInfo("Tennis II", 8, season=2)).anime_id == 2
+    with pytest.raises(SkipUpdate):
+        resolve(Client(), FileInfo("Tennis II", 8, season=5))
+
+
+def test_resolve_shorts_of_a_show_are_not_the_show():
+    show = media(1, 12, title="Sample Show of Words")
+    shorts = media(2, 12, fmt="TV_SHORT", duration=2, title="Sample Show of Words Omake Shorts Theater")
+    file = FileInfo("Sample Show of Words Omake Shorts", 2)
+
+    class Client(FakeClient):
+        def search(self, title, year, formats):
+            return ([], []) if "Omake" in title else (self.user, self.everything)
+
+    assert resolve(Client(user=[show], everything=[show, shorts]), file).anime_id == 2
+    with pytest.raises(SkipUpdate):
+        resolve(Client(user=[show], everything=[show]), file)
+
+
+def test_resolve_episode_beyond_a_one_episode_ona_is_of_the_series_named_like_it():
+    ona = media(1, 1, fmt="ONA", title="School Days")
+    series = media(2, 12, title="School Days (TV)")
+    client = FakeClient(everything=[ona, series])
+    assert resolve(client, FileInfo("School Days", 8)).anime_id == 2
+    assert resolve(client, FileInfo("School Days", 1)).anime_id == 1
+
+
+def test_resolve_season_of_a_series_that_is_one_entry_is_that_entry():
+    pilot = media(1, 1, fmt="ONA", title="Pirates Pilot", sequel=2)
+    series = media(2, None, title="Pirates", prequel=1, status="RELEASING")
+
+    class Client(FakeClient):
+        def search(self, title, year, formats):
+            return ([], []) if "Season" in title else ([], [series, pilot])
+
+    info = resolve(Client(), FileInfo("Pirates", 226, season=7))
+    assert (info.anime_id, info.episode) == (2, 226)
+
+
+def test_resolve_season_of_a_title_spelled_a_little_less_alike():
+    """ "Sasaki to P-chan Season 2" is "Sasaki to Pii-chan Season 2" on AniList."""
+    first = media(1, 12, title="Sasaki to Pii-chan", sequel=2)
+    second = media(2, 12, title="Sasaki to Pii-chan Season 2", prequel=1)
+
+    class Client(FakeClient):
+        def search(self, title, year, formats):
+            return [], ([] if "P chan" in title or "Pxx chan" in title else self.everything)
+
+    file = FileInfo("Sasaki to P chan", 3, season=2)
+    info = resolve(Client(everything=[first, second]), file)
+    assert (info.anime_id, info.episode, info.guessed_name) == (2, 3, "Sasaki to P chan Season 2")
+    other = media(3, 12, title="Sasaki to Miyano Season 2")
+    for everything, unfit in [
+        ([first, second], replace(file, season=3)),
+        ([first, second], replace(file, episode=13)),
+        ([other], file),
+        ([second, media(4, 12, title="Sasaki to Pi-chan Season 2")], replace(file, title="Sasaki to Pxx chan")),
+    ]:
+        with pytest.raises(SkipUpdate):
+            resolve(Client(everything=everything), unfit)
+
+
+@pytest.mark.parametrize(("season", "episode", "found"), [(3, 5, (3, 5)), (4, 13, (4, 13)), (4, 23, (5, 10))])
+def test_resolve_second_season_of_an_arc_is_the_next_season(season, episode, found):
+    series = [
+        media(1, 75, title="Diamond no Ace", sequel=2),
+        media(2, 51, title="Diamond no Ace: Second Season", prequel=1, sequel=3),
+        media(3, 52, title="Diamond no Ace: act II", prequel=2, sequel=4),
+        media(4, 13, title="Diamond no Ace: act II - Second Season", prequel=3, sequel=5),
+        media(5, 13, title="Diamond no Ace: act II - Second Season Part 2", prequel=4),
+    ]
+
+    class Client(FakeClient):
+        def search(self, title, year, formats):
+            return [], ([] if "Season" in title else self.everything)
+
+    info = resolve(Client(everything=series), FileInfo("Diamond no Ace", episode, season=season))
+    assert (info.anime_id, info.episode) == found
