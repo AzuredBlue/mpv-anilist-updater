@@ -679,7 +679,7 @@ def test_a_correction_past_the_last_episode_is_refused(tmp_path, correction):
     entry = {"status": "CURRENT", "progress": 1}
     client = RecordingClient(by_id={2: media(2, 12, entry=entry)})
     service = make(tmp_path, client)
-    with pytest.raises(SkipUpdate, match="out of range .*1-12"):
+    with pytest.raises(SkipUpdate, match=r"out of range .*1-12"):
         service.correct(PATH, episode(13), correction)
     assert service.cache.get(PATH, "Show") is None
 
