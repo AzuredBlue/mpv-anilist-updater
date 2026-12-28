@@ -25,6 +25,7 @@ def media(
         "duration": duration,
         "format": fmt,
         "status": status,
+        "coverImage": {"large": f"{anime_id}.jpg"},
         "startDate": {"year": start},
         "mediaListEntry": entry,
         "relations": {"edges": edges},

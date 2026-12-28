@@ -231,6 +231,7 @@ def episode(number, anime_id=1, name="Show"):
         episode=number,
         current_progress=number - 1,
         current_status=Status.CURRENT,
+        cover=f"{anime_id}.jpg",
         total_episodes=12,
         guessed_name=name,
         absolute_episode=number,
@@ -691,12 +692,13 @@ def test_a_queued_update_anilist_refuses_for_good_is_dropped(offline):
     assert not queue.exists()
 
 
-def test_a_corrected_entry_without_an_episode_count_gets_it_later(tmp_path):
+@pytest.mark.parametrize(("field", "value"), [("total_episodes", 12), ("cover", "1.jpg")])
+def test_a_corrected_entry_gets_what_it_lacks_later(tmp_path, field, value):
     client = RecordingClient(by_id={1: media(1, 12, entry=ENTRY)})
     service = make(tmp_path, client)
-    service.cache.put(PATH, replace(episode(5), total_episodes=None), corrected=True)
-    assert service.info(PATH).info.total_episodes == 12
-    assert make(tmp_path, client).cache.get(PATH, "Show").total_episodes == 12
+    service.cache.put(PATH, replace(episode(5), **{field: None}), corrected=True)
+    assert getattr(service.info(PATH).info, field) == value
+    assert getattr(make(tmp_path, client).cache.get(PATH, "Show"), field) == value
 
 
 def test_the_message_names_a_changed_status(tmp_path):

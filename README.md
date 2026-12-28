@@ -80,16 +80,15 @@ C script-binding correct_anime_id
 
 ## Correction
 
-In the case the script gets it wrong, press `c` to open the correction menu. Type a title to search AniList (or paste an AniList URL/ID), pick the right result with Up/Down, and move between fields with Tab:
+If the script gets it wrong, press `c` to open the correction menu:
 
-- **Anime**: the title search. Results show format, year, episode count and your list status.
-- **Corrected episode** (optional): the episode number within that entry, if it isn't the file's number.
-- **Status**: change your list status with Left/Right.
-- **Score**: shows your current score in the score system you picked on AniList (100 point, 10 point decimal, 10 point, 5 star or 3 smiley). Type it or use Left/Right to step it, and clear it with `0`.
+![The correction menu: the detected anime with its episode, status and score, and a search for another anime](.github/correction-menu.jpg)
 
-Press Enter to apply and Esc to cancel. Setting a score needs the AniList token.
+In this menu, you can search for the correct anime and override the detection. You can also modify the episode if it was wrong, and update the status and score.
 
-For example, if the file is "Attack On Titan - E48", search for "Attack on Titan Season 3" and set the corrected episode to 11.
+For example, if the file is "Attack On Titan - E48", pick "Attack on Titan Season 3" and set the episode to 11.
+
+Press Enter to save and Esc to cancel. Changing the status or score needs the AniList token.
 
 The correction is remembered for the other files of that show in the folder.
 

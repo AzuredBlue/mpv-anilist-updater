@@ -1,9 +1,20 @@
--- The correction overlay: fix the detected anime, episode mapping and status, and set the score.
+-- The correction overlay: the detected anime with its episode, status and score, and a search for another one.
+
+local covers = require("lua.covers")
 
 local M = {}
 
 local STATUSES = { "CURRENT", "PAUSED", "DROPPED", "COMPLETED", "REPEATING", "PLANNING" }
-local FIELDS = { "anime", "episode", "status", "score" }
+local STATUS_LABELS = {
+    CURRENT = "Watching",
+    PAUSED = "Paused",
+    DROPPED = "Dropped",
+    COMPLETED = "Completed",
+    REPEATING = "Rewatching",
+    PLANNING = "Planning",
+}
+local FORMAT_LABELS = { TV_SHORT = "Short", MOVIE = "Movie", SPECIAL = "Special", MUSIC = "Music" }
+local FIELDS = { "episode", "status", "score", "search" }
 -- Everyone picks their own score system on AniList. The backend reports it, and scores are sent in it.
 local SCORE_FORMATS = {
     POINT_100 = { max = 100, step = 1 },
@@ -15,8 +26,8 @@ local SCORE_FORMATS = {
 -- Typing waits this long before searching, so a word costs about one request
 local DEBOUNCE = 0.4
 local MIN_QUERY = 2
-local SELECTED = "{\\1c&H00D7FF&}"
-local NORMAL = "{\\1c&HFFFFFF&}"
+local MAX_RESULTS = 8
+local NEEDS_TOKEN = "Needs an AniList token"
 -- U+FEFF stops libass from reading what follows as part of an override
 local JOINER = "\239\187\191"
 
@@ -24,215 +35,394 @@ local deps
 local osd = mp.create_osd_overlay("ass-events")
 local state = { active = false }
 local applying = false
--- Search results by query. Outlives the overlay, so reopening it or retyping costs nothing.
+-- Search results by title. Outlives the overlay, so reopening it or retyping costs nothing.
 local memo = {}
 
 local function escape(text)
-    return (tostring(text):gsub("[\\{}]", { ["\\"] = "\\" .. JOINER, ["{"] = "\\{", ["}"] = "}" .. JOINER }))
-end
-
-local function score_format()
-    return SCORE_FORMATS[state.score_format or ""]
-end
-
-local function score_text()
-    local format = score_format()
-    if not format then
-        return state.score_error or (state.score_loading and "loading..." or "(needs a detected anime)")
-    elseif state.score == "" then
-        return "(not scored)"
-    end
-
-    local value = tonumber(state.score)
-    local text = string.format("%s / %g", state.score, format.max)
-    if not value then
-        return text
-    elseif value == 0 then
-        return text .. " (clears the score)"
-    end
-    return format.labels and format.labels[value] and (format.labels[value] .. " " .. text) or text
-end
-
-local function field_text(name)
-    local text = {
-        anime = state.query ~= "" and state.query or "(type a title, or paste an AniList URL/ID)",
-        episode = state.episode ~= "" and state.episode or "(optional, relative episode)",
-        status = STATUSES[state.status_index],
-        score = score_text(),
-    }
-    return text[name]
-end
-
-local function describe(result)
-    local parts = { result.title or "?" }
-    for _, part in ipairs({ result.format or "", result.year or "", result.episodes and (result.episodes .. " eps") or "" }) do
-        if part ~= "" then
-            parts[#parts + 1] = part
-        end
-    end
-    if result.status then
-        parts[#parts + 1] = "[" .. result.status .. "]"
-    end
-    return table.concat(parts, " \194\183 ")
-end
-
-local function render()
-    if not state.active then
-        return
-    end
-    local width, height = mp.get_osd_size()
-    if width == 0 or height == 0 then
-        return
-    end
-
-    local info = state.info or {}
-    local detected = state.loading and "Detecting anime..."
-        or string.format(
-            "%s\\N{\\fs20}ID: %s | Episode: %s | Status: %s",
-            escape(info.anime_name or "Unknown"),
-            info.anime_id or "?",
-            info.episode or "?",
-            info.anime_id and (info.current_status or "not on your list") or "?"
-        )
-
-    local lines = {}
-    local labels = { anime = "Anime", episode = "Corrected episode", status = "Status", score = "Score" }
-    for index, name in ipairs(FIELDS) do
-        lines[#lines + 1] = string.format(
-            "{\\fs22}%s %s: %s",
-            state.focus == index and ">" or "  ",
-            labels[name],
-            escape(field_text(name))
-        )
-        if name == "anime" then
-            for i, result in ipairs(state.results) do
-                lines[#lines + 1] = string.format(
-                    "{\\fs20}%s    %s %s",
-                    i == state.selected and SELECTED or NORMAL,
-                    i == state.selected and "\226\150\182" or " ",
-                    escape(describe(result))
-                )
-            end
-            if state.inflight then
-                lines[#lines + 1] = NORMAL .. "{\\fs18}    Searching..."
-            elseif state.error then
-                lines[#lines + 1] = NORMAL .. "{\\fs18}    " .. escape(state.error)
-            end
-            lines[#lines + 1] = NORMAL
-        end
-    end
-
-    osd.res_x, osd.res_y = width, height
-    osd.data = table.concat({
-        "{\\an7\\pos(40,50)\\fs30\\bord2\\shad0}Correction",
-        "{\\fs20}Detected: " .. detected,
-        "",
-        table.concat(lines, "\\N"),
-        "",
-        "{\\fs18}Type to search | Up/Down: pick result | Tab: next field | Left/Right: change status/score",
-        "{\\fs18}Enter: submit | Esc: cancel | Ctrl+V: paste | Backspace: delete | Del: clear field",
-    }, "\\N")
-    osd:update()
-end
-
-local function extract_id(text)
-    local id = tonumber(text:match("anilist%.co/anime/(%d+)") or text:match("^(%d+)$"))
-    return id and id > 0 and id or nil
+    text = tostring(text):gsub("%c", " ")
+    return (text:gsub("[\\{}]", { ["\\"] = "\\" .. JOINER, ["{"] = "\\{", ["}"] = "}" .. JOINER }))
 end
 
 local function key_of(text)
     return text:match("^%s*(.-)%s*$"):lower()
 end
 
--- Work out what the search box offers for its text. Only a title long enough and not seen before
--- costs a request; one request at a time, and a finished one re-checks what was typed meanwhile.
-local function refresh()
-    local text = key_of(state.query)
-    local anilist_id = extract_id(text)
-    state.error = nil
+-- Drawing. Laid out in a window 1280 units wide and at least 720 high; colors are BGR.
 
-    if text == "" then
-        state.results = state.detected
-    elseif anilist_id then
-        state.results = { { id = anilist_id, title = "AniList ID " .. anilist_id } }
-    elseif memo[text] then
-        state.results = memo[text]
-    else
-        state.results = {}
-        if #text >= MIN_QUERY and not state.inflight then
-            state.inflight = true
-            local requested_by = state
-            deps.backend.call("search", { query = text }, function(response)
-                local found = response.ok and response.results
-                if found then
-                    memo[text] = found
-                end
-                -- the overlay was closed (and maybe reopened) meanwhile; the results are still worth keeping
-                if state ~= requested_by then
-                    return
-                end
-                state.inflight = false
-                if key_of(state.query) == text then
-                    state.results, state.error = found or {}, not found and response.message or nil
-                elseif state.active and not state.timer:is_enabled() then
-                    return refresh()
-                end
-                render()
-            end)
+local WHITE, YELLOW, BLACK = "FFFFFF", "4FCBFF", "000000"
+local LEFT, TOP = 24, 24
+local BIG_W, BIG_H, SMALL_W, SMALL_H = 90, 128, 64, 90
+local SEARCH_Y = TOP + BIG_H + 26
+local SHELF_Y, SHELF_STEP = SEARCH_Y + 22, SMALL_W + 14
+
+local function color(value)
+    return "{\\1c&H" .. value .. "&}"
+end
+
+-- Everything the user's own OSD style could change
+local function style(size)
+    return string.format(
+        "\\q2\\fs%d\\b0\\i0\\shad0\\1a&H00&\\1c&H%s&\\3c&H%s&", size, WHITE, BLACK
+    )
+end
+
+local canvas -- { shapes, shadows, texts, pictures } of the frame being drawn
+
+local function rect(x, y, w, h, fill, extra)
+    table.insert(canvas.shapes, string.format(
+        "{\\an7\\pos(%g,%g)%s\\bord0\\1c&H%s&%s\\p1}m 0 0 l %g 0 %g %g 0 %g",
+        x, y, style(20), fill, extra or "\\blur0", w, w, h, h
+    ))
+end
+
+-- `y` is the middle of the line. A soft shadow lies under the outlined text, as there is no background.
+local function text(x, y, size, markup)
+    local start = string.format("{\\an4\\pos(%g,%g)%s", x, y, style(size))
+    table.insert(canvas.shadows, start .. "\\1a&HFF&\\3a&H78&\\bord2\\blur3}" .. markup)
+    table.insert(canvas.texts, start .. "\\3a&H00&\\bord1.2\\blur0}" .. markup)
+end
+
+local function picture(url, x, y, big, selected)
+    local w, h = big and BIG_W or SMALL_W, big and BIG_H or SMALL_H
+    rect(x - 2, y - 1, w + 4, h + 5, BLACK, "\\1a&H50&\\blur5")
+    if selected then
+        rect(x - 1.5, y - 1.5, w + 3, h + 3, YELLOW)
+    end
+    if not covers.ready(url) then
+        rect(x, y, w, h, "303030")
+    end
+    local function pixels(value)
+        return math.floor(value * canvas.scale + 0.5)
+    end
+    table.insert(canvas.pictures, { url = url, x = pixels(x), y = pixels(y), w = pixels(w), h = pixels(h) })
+end
+
+-- Results
+
+-- Without an anime there is only the search
+local function focused()
+    return state.edit and FIELDS[state.focus] or "search"
+end
+
+-- The title still to search for, nil when there is nothing to ask
+local function missing()
+    local title = key_of(state.query)
+    if title == "" and state.info and focused() == "search" then
+        title = state.title -- other entries of the detected one
+    end
+    return #title >= MIN_QUERY and not memo[title] and title or nil
+end
+
+local function is_current(result)
+    return state.info ~= nil and result.id == state.info.anime_id
+end
+
+local function collect()
+    local typed = key_of(state.query)
+    if typed ~= "" then
+        return memo[typed] or {}
+    elseif not state.info then
+        return {}
+    end
+
+    -- The current match first, even before anything else is known
+    local info = state.info
+    local results = { {
+        id = info.anime_id,
+        title = info.anime_name,
+        episodes = info.total_episodes,
+        cover = info.cover,
+        status = info.current_status,
+    } }
+    for _, result in ipairs(memo[state.title] or {}) do
+        if not is_current(result) and #results < MAX_RESULTS then
+            results[#results + 1] = result
         end
     end
-    state.selected = 1
+    return results
+end
+
+local function too_short()
+    local typed = key_of(state.query)
+    return typed ~= "" and #typed < MIN_QUERY
+end
+
+-- Whether what is on the shelf belongs to a search that has been typed over
+local function searching()
+    return key_of(state.query) ~= ""
+        and (too_short() or state.timer:is_enabled() or (state.inflight and missing() ~= nil))
+end
+
+-- "2026 TV", with whatever of it is known
+local function release(result)
+    local format = result.format and (FORMAT_LABELS[result.format] or result.format)
+    return table.concat({ result.year or format, result.year and format }, " ")
+end
+
+local function score_format()
+    return SCORE_FORMATS[state.score_format or ""]
+end
+
+-- Without a detected or chosen episode, the backend reads it from the file name
+local function from_file()
+    return not (state.info and state.info.episode) and not state.episode
+end
+
+-- The value of a field, the part of it that follows but isn't edited, and whether it can be changed
+local function field_value(name)
+    local edit = state.edit
+    if name == "episode" then
+        local total = edit.result.episodes
+        if edit.episode == "" then
+            if from_file() then
+                return "From the file name", nil, true
+            end
+            return "–", total and "/" .. total, true
+        end
+        return edit.episode, total and "/" .. total, true
+    elseif state.signed_out then
+        return NEEDS_TOKEN
+    elseif name == "status" then
+        return STATUS_LABELS[edit.status or edit.listed] or "Not on your list", nil, true
+    end
+
+    local format = score_format()
+    if not format then
+        return state.score_format and "Unavailable" or "Loading…"
+    end
+    local value = edit.score or edit.scored
+    if value == "" or tonumber(value) == 0 then
+        return "None", nil, true
+    end
+    local label = format.labels and format.labels[tonumber(value)]
+    return label or tostring(value), not label and "/" .. format.max or nil, true
+end
+
+local function render_match()
+    local edit = state.edit
+    if not edit then
+        return text(LEFT, TOP + 10, 22, state.loading and "Detecting anime…" or "No match for this file")
+    end
+    picture(edit.result.cover, LEFT, TOP, true)
+    local x = LEFT + BIG_W + 16
+    text(x, TOP + 10, 22, escape(edit.result.title or "?"))
+    for index, name in ipairs(FIELDS) do
+        if name ~= "search" then
+            local y = TOP + 16 + index * 26
+            local value, rest, editable = field_value(name)
+            local focus = state.focus == index
+            local accent = color(focus and YELLOW or WHITE)
+            text(x, y, 18, name:sub(1, 1):upper() .. name:sub(2))
+            if focus and editable then
+                text(x + 74, y, 18, accent .. "<")
+            end
+            text(x + 86, y, 18, accent .. escape(value) .. color(WHITE) .. escape(rest or "")
+                .. (focus and editable and accent .. "\\h>" or ""))
+        end
+    end
+end
+
+local function render_search()
+    local focus = focused() == "search"
+    local y = state.edit and SEARCH_Y or TOP + 38
+    if state.query == "" then
+        text(LEFT, y, 18, color(focus and YELLOW or WHITE) .. "Type to search")
+    else
+        local caret = focus and color(YELLOW) .. "{\\bord0.5\\p1\\pbo3}m 0 0 m 2 0 l 3 0 3 17 2 17{\\p0}" or ""
+        text(LEFT, y, 18, escape(state.query) .. caret)
+    end
+
+    local waiting = searching()
+    local message = state.notice or state.error
+    if not message and waiting and not too_short() then
+        message = "Searching…"
+    elseif not message and not waiting and state.query ~= "" and #state.results == 0 then
+        message = "No anime found"
+    end
+    if message then
+        return text(LEFT, y + 26, 18, escape(message))
+    elseif not focus or waiting or (state.query == "" and #state.results < 2) then
+        return
+    end
+
+    for index, result in ipairs(state.results) do
+        local x = LEFT + (index - 1) * SHELF_STEP
+        picture(result.cover, x, y + SHELF_Y - SEARCH_Y, false, index == state.selected)
+        text(x, y + SHELF_Y - SEARCH_Y + SMALL_H + 14, 14, escape(is_current(result) and "Current" or release(result)))
+    end
+end
+
+local function render()
+    local width, height = mp.get_osd_size()
+    if not state.active or not width or width <= 0 or height <= 0 then
+        return
+    end
+
+    local scale = math.min(width / 1280, height / 720)
+    canvas = { scale = scale, shapes = {}, shadows = {}, texts = {}, pictures = {} }
+    render_match()
+    render_search()
+
+    local lines = {}
+    for _, layer in ipairs({ canvas.shapes, canvas.shadows, canvas.texts }) do
+        for _, line in ipairs(layer) do
+            lines[#lines + 1] = line
+        end
+    end
+    osd.res_x, osd.res_y = width / scale, height / scale
+    osd.data = table.concat(lines, "\n")
+    osd:update()
+    covers.draw(canvas.pictures)
+end
+
+-- Status and score as they are on the list; a change is made only by the user. The score format comes with it.
+local function load_score(id)
+    if state.score_asked then
+        return
+    end
+    state.score_asked = true
+    local requested_by = state
+    deps.backend.call("score", { anime_id = id }, function(response)
+        if state ~= requested_by then
+            return
+        end
+        local score = response.ok and response.score or {}
+        state.score_format = score.format or "unavailable"
+        state.signed_out = response.kind == "skip"
+        state.current_score = { id = id, value = score.value }
+        if state.edits[id] then
+            state.edits[id].scored = score.value or 0
+        end
+        render()
+    end)
+end
+
+-- Edit the selected result. An episode chosen before stays, as it is the file's; status and score are the entry's.
+local function select_result()
+    local result = state.results[state.selected]
+    if not result then
+        return
+    end
+    local edit = state.edits[result.id]
+    if not edit then
+        local known = state.current_score
+        edit = {
+            listed = result.status,
+            scored = known and known.id == result.id and known.value or result.score or 0,
+        }
+        state.edits[result.id] = edit
+    end
+    edit.result = result
+    if edit == state.edit then
+        return
+    end
+    state.edit, edit.typing = edit, false
+    edit.episode = state.episode or tostring(state.info and state.info.episode or "")
+    -- One past the end is left for the user to choose, unless there is only one it can be
+    if result.episodes and (tonumber(edit.episode) or 0) > result.episodes then
+        edit.episode = result.episodes == 1 and "1" or ""
+    end
+    load_score(result.id)
+end
+
+-- Fill the shelf for what is typed. Only a search not made before costs a request; one request at a time,
+-- and a finished one re-checks what was typed meanwhile.
+local function refresh()
+    state.error = nil
+    local title = missing()
+    if title and not state.inflight then
+        state.inflight = true
+        local requested_by = state
+        deps.backend.call("search", { query = title }, function(response)
+            if response.ok then
+                memo[title] = response.results or {}
+            end
+            -- the overlay was closed (and maybe reopened) meanwhile; the results are still worth keeping
+            if state ~= requested_by then
+                return
+            end
+            state.inflight = false
+            if not state.active or state.timer:is_enabled() then
+                return
+            elseif not response.ok and missing() == title then
+                -- Asking again would likely fail too; typing does
+                state.results = collect()
+                state.error = response.message
+                return render()
+            end
+            refresh()
+        end)
+    end
+    if not searching() then
+        state.results = collect()
+        state.selected = math.max(1, math.min(state.selected, #state.results))
+        select_result()
+    end
     render()
 end
 
--- The typed text changed: show it now, search once typing pauses.
+-- The typed title changed: show it now, search once typing pauses.
 local function edited()
     state.timer:kill()
-    if FIELDS[state.focus] == "anime" then
+    state.selected, state.error = 1, nil
+    if state.query ~= "" and missing() then
         state.timer:resume()
+        render()
+    else
+        refresh()
     end
-    render()
 end
 
-local function append(text)
-    local name = FIELDS[state.focus]
-    if name == "anime" then
-        state.query = state.query .. text
-    elseif name == "episode" then
-        state.episode = state.episode .. text:gsub("%D", "")
-    elseif name == "score" and score_format() then
-        -- the first key replaces the score read from AniList
-        local base = state.score_edited and state.score or ""
-        local typed = text:gsub(score_format().decimal and "[^%d.]" or "%D", "")
-        if base:find(".", 1, true) then
-            typed = typed:gsub("%.", "")
+local function append(typed)
+    local edit, name = state.edit, focused()
+    -- A title, whichever field is focused; only the score can be typed too
+    if name ~= "score" or typed:find("[%a\128-\255]") then
+        typed = state.query == "" and typed:gsub("^%s+", "") or typed
+        if typed == "" then
+            return
         end
-        state.score, state.score_edited = (base .. typed):sub(1, 6), true
+        state.focus = #FIELDS
+        state.query = state.query .. typed
+        return edited()
     end
-    edited()
+
+    -- The first key replaces the value that was there; one that would make it invalid does nothing
+    local format = score_format()
+    local score = (edit.typing and edit.score or "") .. typed
+    if format and score:match(format.decimal and "^%d+%.?%d?$" or "^%d+$") and tonumber(score) <= format.max then
+        edit.score, edit.typing = score, true
+    end
+    render()
 end
 
 local function backspace()
-    local name = FIELDS[state.focus]
-    if name == "anime" then
+    local edit, name = state.edit, focused()
+    if name == "search" then
+        if state.query == "" then
+            return
+        end
         state.query = state.query:gsub("[\1-\127\194-\244][\128-\191]*$", "")
-    elseif name == "episode" then
-        state.episode = state.episode:sub(1, -2)
+        return edited()
     elseif name == "score" and score_format() then
-        state.score, state.score_edited = state.score:sub(1, -2), true
+        edit.score, edit.typing = tostring(edit.score or edit.scored):sub(1, -2), true
     end
-    edited()
+    render()
 end
 
 local function clear_field()
-    local name = FIELDS[state.focus]
-    if name == "anime" then
+    local edit, name = state.edit, focused()
+    if name == "search" then
         state.query = ""
-    elseif name == "episode" then
-        state.episode = ""
+        return edited()
     elseif name == "score" and score_format() then
-        state.score, state.score_edited = "", true
+        edit.score, edit.typing = "", true
     end
+    render()
+end
+
+local function search_for(pasted)
+    state.focus = #FIELDS
+    state.query = state.query .. pasted
     edited()
 end
 
@@ -241,7 +431,7 @@ local function paste()
     mp.command_native({ "update-clipboard", "text" }, true)
     local text = mp.get_property("clipboard/text")
     if text and text ~= "" then
-        return append((text:gsub("[\r\n]+$", "")))
+        return search_for((text:gsub("[\r\n]+$", "")))
     end
 
     local platform = mp.get_property("platform")
@@ -256,9 +446,10 @@ local function paste()
 
     mp.command_native_async({ name = "subprocess", args = args, capture_stdout = true }, function(success, result)
         if success and result and result.status == 0 and result.stdout then
-            append((result.stdout:gsub("[\r\n]+$", "")))
+            search_for((result.stdout:gsub("[\r\n]+$", "")))
         else
-            mp.osd_message("Couldn't paste.", 5)
+            state.notice = "Couldn't paste."
+            render()
         end
     end)
 end
@@ -268,6 +459,7 @@ local bindings = {}
 local function close()
     state.active = false
     state.timer:kill()
+    covers.close()
     osd:remove()
     for name in pairs(bindings) do
         mp.remove_key_binding(name)
@@ -281,40 +473,24 @@ local function submit()
         return mp.osd_message("File changed. Edits cancelled.", 3)
     end
 
-    local picked = state.results[state.selected]
-    if not picked then
-        return mp.osd_message("Select an anime first.", 5)
-    end
-
-    local episode
-    if state.episode ~= "" then
-        episode = tonumber(state.episode)
-        if episode < 1 then
-            return mp.osd_message("Enter an episode above 0.", 5)
-        end
+    local edit = state.edit
+    if searching() or not state.results[state.selected] then
+        return
+    elseif edit.episode == "" and not from_file() then
+        state.focus, state.notice = 1, "Choose the episode"
+        return render()
     end
 
     local score
-    local format = score_format()
-    if format and state.score_edited then
-        local text = state.score
-        local value = text == "" and 0 or tonumber(text)
-        if not text:match(format.decimal and "^%d*%.?%d?$" or "^%d*$") or not value or value > format.max then
-            return mp.osd_message(
-                string.format("Enter a score from 0 to %g (%s).", format.max, format.decimal and "up to one decimal" or "whole numbers"),
-                5
-            )
-        end
-        -- Only what was typed is sent; a score read for the detected anime isn't copied to another one.
-        if picked.id ~= state.info.anime_id or value ~= state.score_loaded then
-            score = value
-        end
+    if edit.score then
+        score = tonumber(edit.score) or 0
+        score = score ~= edit.scored and score or nil
     end
 
     local correction = {
-        anime_id = picked.id,
-        episode = episode,
-        status = state.status_changed and STATUSES[state.status_index] or nil,
+        anime_id = edit.result.id,
+        episode = tonumber(edit.episode),
+        status = edit.status,
         score = score,
     }
     local info, generation = state.info, state.generation
@@ -324,6 +500,7 @@ local function submit()
     applying = true
     deps.backend.call("correct", { info = info, correction = correction }, function(response)
         applying = false
+        memo = {} -- the list statuses in it may have changed
         if response.ok and response.info and generation == deps.generation() then
             deps.set_info(response.info)
         end
@@ -332,108 +509,91 @@ local function submit()
 end
 
 local function move_focus(step)
-    state.focus = (state.focus + step - 1) % #FIELDS + 1
-    render()
-end
-
--- Up and Down walk the results while the search box is focused, then leave it.
-local function move_selection(step)
-    local target = state.selected + step
-    if FIELDS[state.focus] == "anime" and target >= 1 and target <= #state.results then
-        state.selected = target
-        render()
-    else
-        move_focus(step)
+    if state.edit then
+        state.edit.typing = false
+        state.focus = (state.focus + step - 1) % #FIELDS + 1
+        refresh() -- focusing the search looks up what else has the title
     end
 end
 
--- Left and Right change the status or step the score, whichever field is focused.
+local function step_status(edit, step)
+    -- An entry that isn't on the list can also be left off it
+    local options = edit.listed and {} or { false }
+    for _, status in ipairs(STATUSES) do
+        options[#options + 1] = status
+    end
+    local index = 1
+    for i, status in ipairs(options) do
+        if status == (edit.status or edit.listed or false) then
+            index = i
+        end
+    end
+    local status = options[(index + step - 1) % #options + 1]
+    edit.status = status and status ~= edit.listed and status or nil
+end
+
+-- Left and Right change the focused value, or walk the search results.
 local function adjust(step)
-    local name = FIELDS[state.focus]
-    if name == "status" then
-        state.status_index = (state.status_index + step - 1) % #STATUSES + 1
-        state.status_changed = true
-        render()
+    local edit, name = state.edit, focused()
+    if name == "search" then
+        if not searching() and #state.results > 0 then
+            state.selected = math.max(1, math.min(#state.results, state.selected + step))
+            select_result()
+        end
+        return render()
+    end
+
+    edit.typing = false
+    if name == "episode" then
+        local total = edit.result.episodes
+        -- From none, Right starts at the first and Left at the last
+        local from = tonumber(edit.episode) or (step < 0 and total and total + 1 or 0)
+        edit.episode = tostring(math.max(1, math.min(total or math.huge, from + step)))
+        state.episode = edit.episode
+    elseif name == "status" and not state.signed_out then
+        step_status(edit, step)
     elseif name == "score" and score_format() then
         local format = score_format()
-        local value = math.max(0, math.min(format.max, (tonumber(state.score) or 0) + step * format.step))
-        state.score, state.score_edited = string.format("%g", value), true
-        render()
+        local value = tonumber(edit.score or edit.scored) or 0
+        edit.score = string.format("%g", math.max(0, math.min(format.max, value + step * format.step)))
     end
+    render()
 end
 
 local function bind(key, handler, flags)
     local name = "correct_overlay_" .. key
     bindings[name] = true
-    mp.add_forced_key_binding(key, name, handler, flags)
+    mp.add_forced_key_binding(key, name, function(event)
+        state.notice = nil
+        handler(event)
+    end, flags)
 end
 
-local function status_index(status)
-    for index, candidate in ipairs(STATUSES) do
-        if candidate == status then
-            return index
-        end
-    end
-    return 1
-end
-
--- The score is read for the detected anime in the user's score format.
-local function load_score(info)
-    if not info then
-        return
-    end
-    local requested_by = state
-    state.score_loading = true
-    deps.backend.call("score", { anime_id = info.anime_id }, function(response)
-        if state ~= requested_by then
-            return
-        end
-        state.score_loading = false
-        local score = response.ok and response.score
-        if score and SCORE_FORMATS[score.format] then
-            state.score_format, state.score_loaded = score.format, score.value
-            if not state.score_edited then
-                state.score = score.value > 0 and string.format("%g", score.value) or ""
-            end
-        else
-            state.score_error = response.message or "Score unavailable."
-        end
-        render()
-    end)
-end
-
--- Prefill what the user hasn't already typed.
 local function prefill(info)
     state.info, state.loading = info, false
-    load_score(info)
+    state.edits, state.edit = {}, nil -- made without the detected episode, if a search was faster
     if info then
-        state.detected = { { id = info.anime_id, title = info.anime_name, status = info.current_status } }
-        if state.query == "" then
-            state.results = state.detected
-        end
-        state.episode = state.episode ~= "" and state.episode or tostring(info.episode)
-        if not state.status_changed then
-            state.status_index = status_index(info.current_status)
-        end
+        local guess = info.guessed_name
+        state.title = key_of(guess and guess ~= "" and guess or info.anime_name or "")
+        load_score(info.anime_id)
     end
-    render()
+    refresh()
 end
 
 local function open()
+    if state.active then
+        return
+    end
     state = {
         active = true,
         generation = deps.generation(),
         loading = true,
-        focus = 1,
         query = "",
-        detected = {},
         results = {},
         selected = 1,
-        episode = "",
-        status_index = 1,
-        status_changed = false,
-        score = "",
-        score_edited = false,
+        focus = 1,
+        edits = {}, -- by anime ID, a result and the changes to it
+        edit = nil, -- the one of the selected result, once there is one
     }
 
     state.timer = mp.add_timeout(DEBOUNCE, refresh, true)
@@ -443,21 +603,22 @@ local function open()
     bind("KP_ENTER", submit)
     bind("TAB", function() move_focus(1) end)
     bind("Shift+TAB", function() move_focus(-1) end)
-    bind("DOWN", function() move_selection(1) end)
-    bind("UP", function() move_selection(-1) end)
+    bind("DOWN", function() move_focus(1) end)
+    bind("UP", function() move_focus(-1) end)
     bind("LEFT", function() adjust(-1) end, { repeatable = true })
     bind("RIGHT", function() adjust(1) end, { repeatable = true })
     bind("BS", backspace, { repeatable = true })
     bind("DEL", clear_field)
     bind("Ctrl+v", paste)
     bind("any_unicode", function(event)
-        local text = event.key_text or ""
+        local typed = event.key_text or ""
         -- "press" is text from the terminal or an input method
-        if event.event ~= "up" and text ~= "" and not text:find("[\r\n]") then
-            append(text)
+        if event.event ~= "up" and typed ~= "" and not typed:find("[\r\n]") then
+            append(typed)
         end
     end, { repeatable = true, complex = true })
 
+    mp.osd_message("", 0) -- one still showing would be in the way
     render()
     local opened = state
     deps.ensure_info(function(info)
@@ -480,6 +641,7 @@ end
 -- deps: backend, notify(response, manual), ensure_info(callback), generation(), set_info(info)
 function M.init(dependencies)
     deps = dependencies
+    covers.on_ready = render
     mp.observe_property("osd-dimensions", "native", render)
     mp.add_key_binding("c", "correct_anime_id", open)
 end

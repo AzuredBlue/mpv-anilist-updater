@@ -46,11 +46,12 @@ def test_round_trip_and_episode_mapping(tmp_path):
     assert entry.info_for(26) is None
 
 
-def test_mal_id_survives_the_cache(tmp_path):
+def test_mal_id_and_cover_survive_the_cache(tmp_path):
     cache = make(tmp_path)
-    cache.put(PATH, replace(INFO, mal_id=4242))
+    cache.put(PATH, replace(INFO, mal_id=4242, cover="cover.jpg"))
     cache.save()
-    assert make(tmp_path).get(PATH, "Show").info_for(14).mal_id == 4242
+    info = make(tmp_path).get(PATH, "Show").info_for(14)
+    assert (info.mal_id, info.cover) == (4242, "cover.jpg")
 
 
 def test_other_title_or_directory_misses(tmp_path):

@@ -82,6 +82,7 @@ class AnimeInfo:
     guessed_name: str = ""
     absolute_episode: int = 1
     mal_id: int | None = None
+    cover: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> Self | None:

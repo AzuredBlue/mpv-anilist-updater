@@ -11,7 +11,7 @@ from itertools import islice, takewhile
 from operator import itemgetter
 from typing import Any
 
-from .api import AniListClient, media_title
+from .api import AniListClient, media_cover, media_title
 from .errors import SkipUpdate
 from .models import AnimeInfo, FileInfo, Status
 from .release import ROMAN, TITLE_MARKS, fold_title
@@ -319,6 +319,7 @@ def _to_info(media: Media, episode: int, file: FileInfo) -> AnimeInfo:
         guessed_name=file.query,
         absolute_episode=file.episode,
         mal_id=media.get("idMal"),
+        cover=media_cover(media),
     )
 
 
@@ -1454,6 +1455,7 @@ def refresh(client: AniListClient, info: AnimeInfo, anime_id: int | None = None)
         info,
         anime_id=media["id"],
         mal_id=media.get("idMal"),
+        cover=media_cover(media),
         anime_name=media_title(media),
         current_progress=progress,
         current_status=status,

@@ -156,6 +156,7 @@ class Entry:
     corrected: bool
     ttl: float
     mal_id: int | None = None
+    cover: str | None = None
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> Self:
@@ -176,6 +177,7 @@ class Entry:
             corrected=bool(raw.get("corrected")),
             ttl=float(raw["ttl"]),
             mal_id=raw.get("mal_id"),
+            cover=raw.get("cover"),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -197,6 +199,7 @@ class Entry:
             guessed_name=self.guessed_name,
             absolute_episode=absolute,
             mal_id=self.mal_id,
+            cover=self.cover,
         )
 
 
@@ -292,6 +295,7 @@ class Cache:
             corrected=corrected,
             ttl=self._clock() + (CORRECTED_TTL if corrected else self._ttl),
             mal_id=info.mal_id,
+            cover=info.cover,
         )
         self._changed.add(key)
 

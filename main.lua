@@ -1,6 +1,7 @@
 local msg = require("mp.msg")
 local config = require("lua.config")
 local backend = require("lua.backend")
+local covers = require("lua.covers")
 local overlay = require("lua.overlay")
 
 local silent = config.options.SILENT_MODE
@@ -58,6 +59,7 @@ local function ensure_info(callback)
         state.info = state.corrected or (response.ok and response.info or nil)
         state.skipped = response.kind == "skip" and response or nil
         if state.info then
+            covers.keep(state.info.cover)
             local detected = (state.info.anime_name or "?") .. " #" .. (state.info.episode or "?")
             msg.info("Detected anime: " .. detected)
             if config.options.SHOW_DETECTED_ANIME then
@@ -189,6 +191,7 @@ overlay.init({
     set_info = function(info)
         local old = state.info or {}
         state.info, state.corrected = info, info
+        covers.keep(info.cover)
         -- An update already made went to another entry or episode, so the corrected one is still due
         if state.tracked and (info.anime_id ~= old.anime_id or info.episode ~= old.episode) then
             progress_timer:resume()

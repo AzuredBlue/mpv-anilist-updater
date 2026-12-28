@@ -27,6 +27,7 @@ _MEDIA_FIELDS = """
         duration
         format
         status
+        coverImage { large }
         startDate { year }
         mediaListEntry { status progress }
         relations { edges { relationType node { id format } } }
@@ -66,7 +67,8 @@ _SEARCH_TITLES = """
                 format
                 seasonYear
                 episodes
-                mediaListEntry { status }
+                coverImage { large }
+                mediaListEntry { status score }
             }
         }
     }
@@ -95,6 +97,7 @@ _MEDIA_BY_ID = """
             idMal
             title { romaji english }
             episodes
+            coverImage { large }
             mediaListEntry { status progress }
         }
     }
@@ -104,6 +107,11 @@ _MEDIA_BY_ID = """
 def media_title(media: dict[str, Any]) -> str | None:
     """The romaji title, or the English one when there is none."""
     return media["title"].get("romaji") or media["title"].get("english")
+
+
+def media_cover(media: dict[str, Any]) -> str | None:
+    """The address of the cover."""
+    return (media.get("coverImage") or {}).get("large")
 
 
 def _error_message(error: "urllib.error.HTTPError") -> str:
@@ -238,8 +246,8 @@ class AniListClient:
         """Look up anime by title for the correction overlay, in one light request.
 
         Returns:
-            list[dict[str, Any]]: Best matches first, each with `id`, `title`, `format`, `year`, `episodes`
-                and the user's list `status` (None if not on the list).
+            list[dict[str, Any]]: Best matches first, each with `id`, `title`, `format`, `year`, `episodes`,
+                `cover`, and the user's list `status` (None if not on the list) and `score` (0 when unscored).
         """
         media = self._post(_SEARCH_TITLES, {"search": query})["Page"]["media"]
         return [
@@ -249,7 +257,9 @@ class AniListClient:
                 "format": m["format"],
                 "year": m["seasonYear"],
                 "episodes": m["episodes"],
+                "cover": media_cover(m),
                 "status": (m["mediaListEntry"] or {}).get("status"),
+                "score": (m["mediaListEntry"] or {}).get("score") or 0,
             }
             for m in media
         ]
