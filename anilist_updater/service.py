@@ -196,10 +196,7 @@ class Service:
         info = cached or resolve(self.client, file)
 
         # An unfinished season has no episode count at first; corrected and sliding entries fill it in later.
-        # Entries cached by earlier versions have no cover.
-        stale = cached and (
-            ((entry.corrected or self.cache.sliding) and info.total_episodes is None) or info.cover is None
-        )
+        stale = cached and (entry.corrected or self.cache.sliding) and info.total_episodes is None
         if stale:
             try:
                 info = refresh(self.client, info)

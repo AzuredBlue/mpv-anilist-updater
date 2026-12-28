@@ -692,13 +692,12 @@ def test_a_queued_update_anilist_refuses_for_good_is_dropped(offline):
     assert not queue.exists()
 
 
-@pytest.mark.parametrize(("field", "value"), [("total_episodes", 12), ("cover", "1.jpg")])
-def test_a_corrected_entry_gets_what_it_lacks_later(tmp_path, field, value):
+def test_a_corrected_entry_gets_its_episode_count_later(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12, entry=ENTRY)})
     service = make(tmp_path, client)
-    service.cache.put(PATH, replace(episode(5), **{field: None}), corrected=True)
-    assert getattr(service.info(PATH).info, field) == value
-    assert getattr(make(tmp_path, client).cache.get(PATH, "Show"), field) == value
+    service.cache.put(PATH, replace(episode(5), total_episodes=None), corrected=True)
+    assert service.info(PATH).info.total_episodes == 12
+    assert make(tmp_path, client).cache.get(PATH, "Show").total_episodes == 12
 
 
 def test_the_message_names_a_changed_status(tmp_path):
