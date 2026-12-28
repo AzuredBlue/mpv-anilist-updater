@@ -25,20 +25,35 @@ def test_post_returns_the_data(monkeypatch):
     assert post(monkeypatch, b'{"data": {"a": 1}}') == {"a": 1}
 
 
-def test_score_reads_format_and_value_in_one_request(monkeypatch):
+def test_titles_score_and_its_format_come_in_one_request(monkeypatch):
     calls = []
 
-    def fake_post(_query, variables):
-        calls.append(variables)
+    def fake_post(query, variables):
+        calls.append((query, variables))
         return {
             "Viewer": {"mediaListOptions": {"scoreFormat": "POINT_100"}},
             "Media": {"mediaListEntry": {"score": 85}},
+            "Page": {"media": []},
         }
 
     client = api.AniListClient("token")
     monkeypatch.setattr(client, "_post", fake_post)
-    assert client.score(1) == ("POINT_100", 85)
-    assert len(calls) == 1
+    assert client.search_titles("show", 1) == ([], {"format": "POINT_100", "value": 85})
+    assert client.search_titles(None, 1) == ([], {"format": "POINT_100", "value": 85})
+    assert client.search_titles("show") == ([], {"format": "POINT_100", "value": 0})
+    assert [variables for _, variables in calls] == [{"id": 1, "search": "show"}, {"id": 1}, {"search": "show"}]
+    assert ["Page(" in query for query, _ in calls] == [True, False, True]
+
+
+def test_without_a_token_only_titles_are_asked_for(monkeypatch):
+    calls = []
+    client = api.AniListClient(None)
+    monkeypatch.setattr(client, "_post", lambda *call: calls.append(call) or {"Page": {"media": []}})
+    assert client.search_titles("show", 1) == ([], None)
+    assert client.search_titles(None, 1) == ([], None)
+    [(query, variables)] = calls
+    assert "Viewer" not in query
+    assert variables == {"search": "show"}
 
 
 def test_prefetch_searches_in_one_request_and_search_answers_from_it(monkeypatch):

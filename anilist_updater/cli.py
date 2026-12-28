@@ -18,10 +18,8 @@ log = logging.getLogger(__name__)
 def _run(request: dict[str, Any]) -> Outcome:
     client = AniListClient.from_token_file()
     if request["action"] == "search":
-        return Outcome(results=client.search_titles(request["query"]))
-    if request["action"] == "score":
-        score_format, value = client.score(int(request["anime_id"]))
-        return Outcome(score={"format": score_format, "value": value})
+        results, score = client.search_titles(request.get("query"), request.get("anime_id"))
+        return Outcome(results=results, score=score)
 
     options = Options.from_dict(request.get("options"))
     service = Service(options, client, Cache(options), Pending())
@@ -51,8 +49,8 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
             `anime_id`.
 
     Returns:
-        dict[str, Any]: `ok`, `kind` ("success", "skip" or "error"), `message`, the new `info`, and the `results` of
-            a search or the `score` read.
+        dict[str, Any]: `ok`, `kind` ("success", "skip" or "error"), `message`, the new `info`, and the `results` and
+            `score` of a search.
     """
     try:
         outcome = _run(request)

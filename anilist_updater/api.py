@@ -59,7 +59,6 @@ def _search_query(count: int, *, user_lists: bool = True) -> str:
 
 
 _SEARCH_TITLES = """
-    query($search: String) {
         Page(page: 1, perPage: 8) {
             media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
                 id
@@ -71,7 +70,6 @@ _SEARCH_TITLES = """
                 mediaListEntry { status score }
             }
         }
-    }
 """
 
 _SAVE_ENTRY = """
@@ -83,12 +81,8 @@ _SAVE_ENTRY = """
     }
 """
 
-_SCORE = """
-    query($id: Int) {
-        Viewer { mediaListOptions { scoreFormat } }
-        Media(id: $id, type: ANIME) { mediaListEntry { score } }
-    }
-"""
+_SCORE_FORMAT = "Viewer { mediaListOptions { scoreFormat } }"
+_SCORE = "Media(id: $id, type: ANIME) { mediaListEntry { score } }"
 
 _MEDIA_BY_ID = """
     query($id: Int) {
@@ -242,15 +236,38 @@ class AniListClient:
                 self._entries[media["id"]] = media
         return {i: self._entries[i] for i in ids if i in self._entries}
 
-    def search_titles(self, query: str) -> list[dict[str, Any]]:
-        """Look up anime by title for the correction overlay, in one light request.
+    def search_titles(
+        self, query: str | None, anime_id: int | None = None
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Look up anime by title and the user's score for one, for the correction overlay, in one light request.
+
+        Args:
+            query (str | None): The title, or None to only read the score.
+            anime_id (int | None): The anime to read the score of.
 
         Returns:
-            list[dict[str, Any]]: Best matches first, each with `id`, `title`, `format`, `year`, `episodes`,
-                `cover`, and the user's list `status` (None if not on the list) and `score` (0 when unscored).
+            tuple[list[dict[str, Any]], dict[str, Any] | None]: The matches, best first, each with `id`,
+                `title`, `format`, `year`, `episodes`, `cover`, and the user's list `status` (None if not on the
+                list) and `score` (0 when unscored). Then the `ScoreFormat` the user chose on AniList as `format`,
+                with the `value` for `anime_id`, or None if there is no token.
         """
-        media = self._post(_SEARCH_TITLES, {"search": query})["Page"]["media"]
-        return [
+        variables: dict[str, Any] = {}
+        parameters, fields = [], []
+        if self._token:
+            fields.append(_SCORE_FORMAT)
+            if anime_id:
+                parameters.append("$id: Int")
+                fields.append(_SCORE)
+                variables["id"] = anime_id
+        if query:
+            parameters.append("$search: String")
+            fields.append(_SEARCH_TITLES)
+            variables["search"] = query
+        if not variables:
+            return [], None
+
+        data = self._post(f"query({', '.join(parameters)}) {{ {' '.join(fields)} }}", variables)
+        results = [
             {
                 "id": m["id"],
                 "title": media_title(m),
@@ -261,8 +278,15 @@ class AniListClient:
                 "status": (m["mediaListEntry"] or {}).get("status"),
                 "score": (m["mediaListEntry"] or {}).get("score") or 0,
             }
-            for m in media
+            for m in (data["Page"]["media"] if query else [])
         ]
+        if not self._token:
+            return results, None
+        entry = data["Media"]["mediaListEntry"] if anime_id else None
+        return results, {
+            "format": data["Viewer"]["mediaListOptions"]["scoreFormat"],
+            "value": (entry or {}).get("score") or 0,
+        }
 
     def media_by_id(self, anime_id: int) -> dict[str, Any]:
         """Fetch one entry by AniList ID.
@@ -277,21 +301,6 @@ class AniListClient:
             if e.status == 404:
                 raise SkipUpdate(f"Could not find anime with AniList ID {anime_id}.") from e
             raise
-
-    def score(self, anime_id: int) -> tuple[str, float]:
-        """Read the user's score for an anime, in the score format they chose on AniList.
-
-        Returns:
-            tuple[str, float]: The `ScoreFormat` (e.g. "POINT_10_DECIMAL") and the score, 0 when unscored.
-
-        Raises:
-            SkipUpdate: If there is no token.
-        """
-        if not self._token:
-            raise SkipUpdate("Scoring needs an AniList token.")
-        data = self._post(_SCORE, {"id": anime_id})
-        score_format = data["Viewer"]["mediaListOptions"]["scoreFormat"]
-        return score_format, (data["Media"]["mediaListEntry"] or {}).get("score") or 0
 
     def save_entry(
         self,

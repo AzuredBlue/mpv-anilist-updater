@@ -37,6 +37,8 @@ local state = { active = false }
 local applying = false
 -- Search results by title. Outlives the overlay, so reopening it or retyping costs nothing.
 local memo = {}
+-- What the last answer said about the user: { signed_out, score_format }
+local account = {}
 
 local function escape(text)
     text = tostring(text):gsub("%c", " ")
@@ -159,8 +161,9 @@ local function release(result)
     return table.concat({ result.year or format, result.year and format }, " ")
 end
 
+-- Unknown until the score is, so it can't be edited before
 local function score_format()
-    return SCORE_FORMATS[state.score_format or ""]
+    return state.edit and state.edit.scored and SCORE_FORMATS[account.score_format or ""]
 end
 
 -- Without a detected or chosen episode, the backend reads it from the file name
@@ -180,7 +183,7 @@ local function field_value(name)
             return "–", total and "/" .. total, true
         end
         return edit.episode, total and "/" .. total, true
-    elseif state.signed_out then
+    elseif account.signed_out then
         return NEEDS_TOKEN
     elseif name == "status" then
         return STATUS_LABELS[edit.status or edit.listed] or "Not on your list", nil, true
@@ -188,7 +191,7 @@ local function field_value(name)
 
     local format = score_format()
     if not format then
-        return state.score_format and "Unavailable" or "Loading…"
+        return (state.edit.scored or state.score_failed) and "Unavailable" or "Loading…"
     end
     local value = edit.score or edit.scored
     if value == "" or tonumber(value) == 0 then
@@ -275,28 +278,6 @@ local function render()
     covers.draw(canvas.pictures)
 end
 
--- Status and score as they are on the list; a change is made only by the user. The score format comes with it.
-local function load_score(id)
-    if state.score_asked then
-        return
-    end
-    state.score_asked = true
-    local requested_by = state
-    deps.backend.call("score", { anime_id = id }, function(response)
-        if state ~= requested_by then
-            return
-        end
-        local score = response.ok and response.score or {}
-        state.score_format = score.format or "unavailable"
-        state.signed_out = response.kind == "skip"
-        state.current_score = { id = id, value = score.value }
-        if state.edits[id] then
-            state.edits[id].scored = score.value or 0
-        end
-        render()
-    end)
-end
-
 -- Edit the selected result. An episode chosen before stays, as it is the file's; status and score are the entry's.
 local function select_result()
     local result = state.results[state.selected]
@@ -308,7 +289,7 @@ local function select_result()
         local known = state.current_score
         edit = {
             listed = result.status,
-            scored = known and known.id == result.id and known.value or result.score or 0,
+            scored = known and known.id == result.id and known.value or result.score,
         }
         state.edits[result.id] = edit
     end
@@ -322,36 +303,57 @@ local function select_result()
     if result.episodes and (tonumber(edit.episode) or 0) > result.episodes then
         edit.episode = result.episodes == 1 and "1" or ""
     end
-    load_score(result.id)
+end
+
+local refresh
+
+-- Search for a title, or only read the score without one. The score of the current match comes along until known.
+local function request(title)
+    state.inflight = state.inflight or title ~= nil
+    local requested_by = state
+    local id = state.info and not state.current_score and state.info.anime_id or nil
+    deps.backend.call("search", { query = title, anime_id = id }, function(response)
+        local score = response.score
+        if response.ok then
+            account.signed_out, account.score_format = not score, score and score.format
+            if title then
+                memo[title] = response.results or {}
+            end
+        end
+        -- the overlay was closed (and maybe reopened) meanwhile; the results are still worth keeping
+        if state ~= requested_by then
+            return
+        end
+        if id and response.ok then
+            state.current_score = { id = id, value = score and score.value or 0 }
+            if state.edits[id] then
+                state.edits[id].scored = state.current_score.value
+            end
+        end
+        state.score_failed = not response.ok
+        if not title then
+            return render()
+        end
+        state.inflight = false
+        if not state.active or state.timer:is_enabled() then
+            return
+        elseif not response.ok and missing() == title then
+            -- Asking again would likely fail too; typing does
+            state.results = collect()
+            state.error = response.message
+            return render()
+        end
+        refresh()
+    end)
 end
 
 -- Fill the shelf for what is typed. Only a search not made before costs a request; one request at a time,
 -- and a finished one re-checks what was typed meanwhile.
-local function refresh()
+function refresh()
     state.error = nil
     local title = missing()
     if title and not state.inflight then
-        state.inflight = true
-        local requested_by = state
-        deps.backend.call("search", { query = title }, function(response)
-            if response.ok then
-                memo[title] = response.results or {}
-            end
-            -- the overlay was closed (and maybe reopened) meanwhile; the results are still worth keeping
-            if state ~= requested_by then
-                return
-            end
-            state.inflight = false
-            if not state.active or state.timer:is_enabled() then
-                return
-            elseif not response.ok and missing() == title then
-                -- Asking again would likely fail too; typing does
-                state.results = collect()
-                state.error = response.message
-                return render()
-            end
-            refresh()
-        end)
+        request(title)
     end
     if not searching() then
         state.results = collect()
@@ -550,7 +552,7 @@ local function adjust(step)
         local from = tonumber(edit.episode) or (step < 0 and total and total + 1 or 0)
         edit.episode = tostring(math.max(1, math.min(total or math.huge, from + step)))
         state.episode = edit.episode
-    elseif name == "status" and not state.signed_out then
+    elseif name == "status" and not account.signed_out then
         step_status(edit, step)
     elseif name == "score" and score_format() then
         local format = score_format()
@@ -575,7 +577,9 @@ local function prefill(info)
     if info then
         local guess = info.guessed_name
         state.title = key_of(guess and guess ~= "" and guess or info.anime_name or "")
-        load_score(info.anime_id)
+        -- Other entries of the title too, so they are there once the search is focused
+        local wanted = state.query == "" and not state.inflight and #state.title >= MIN_QUERY and not memo[state.title]
+        request(wanted and state.title or nil)
     end
     refresh()
 end
