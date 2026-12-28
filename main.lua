@@ -18,7 +18,7 @@ local progress_timer
 
 local function osd(text, seconds)
     if not silent then
-        mp.osd_message(text, seconds or 3)
+        mp.osd_message(text, seconds or 2)
     end
 end
 
@@ -32,10 +32,10 @@ local function notify(response, manual)
         mp.osd_message(response.message, 5)
     elseif kind == "skip" then
         if manual then
-            osd(response.message, 5)
+            osd(response.message, 3)
         end
     elseif response.ok then
-        osd(response.message, 5)
+        osd(response.message, response.warning and 5 or (manual and 3 or 2))
     end
 end
 
@@ -61,7 +61,7 @@ local function ensure_info(callback)
             local detected = (state.info.anime_name or "?") .. " #" .. (state.info.episode or "?")
             msg.info("Detected anime: " .. detected)
             if config.options.SHOW_DETECTED_ANIME then
-                osd("Detected: " .. detected)
+                osd((state.info.anime_name or "?") .. " · Episode " .. (state.info.episode or "?"))
             end
         end
 
@@ -77,11 +77,11 @@ end
 -- It isn't waited for here, as a detection is killed when the file changes and the update would go with it.
 local function update_anilist(manual)
     if not (state.info or mp.get_property("path")) then
-        return mp.osd_message("No file is currently playing.", 3)
+        return mp.osd_message("No file playing.", 3)
     elseif state.skipped and not state.info then
         return notify(state.skipped, manual)
     elseif manual then
-        osd("Updating AniList...", 2)
+        osd("Updating AniList…", 2)
     end
 
     local generation, corrected = state.generation, state.corrected
@@ -109,12 +109,12 @@ end
 local function launch_anilist()
     ensure_info(function(info, response)
         if info then
-            osd('Opening AniList for "' .. (info.anime_name or "?") .. '"')
+            osd("Opening AniList…")
             open("https://anilist.co/anime/" .. info.anime_id)
         elseif response.kind ~= "cancelled" then
             notify(response, true)
         else
-            mp.osd_message("Error: Anime info not loaded yet.", 3)
+            mp.osd_message("Anime info unavailable.", 3)
         end
     end)
 end
@@ -122,9 +122,9 @@ end
 local function open_folder()
     local path = mp.get_property("path")
     if not path then
-        return msg.warn("No file is currently playing.")
+        return msg.warn("No file playing.")
     elseif backend.is_stream() then
-        return mp.osd_message("Not a local file.", 2)
+        return mp.osd_message("Local files only.", 2)
     end
     open(path:match("(.+)[/\\]") or mp.get_property("working-directory"), true)
 end

@@ -102,15 +102,21 @@ def test_update_records_progress_and_caches(tmp_path):
     outcome = service.update(PATH, service.info(PATH).info)
 
     assert client.saves == [(1, Status.CURRENT, 5)]
-    assert outcome.message == 'Updated "Show 1" to: 5'
+    assert outcome.message == "AniList · Show 1 · 5/12"
     assert outcome.info.current_progress == 5
     assert make(tmp_path, client).cache.get(PATH, "Show").current_progress == 5
+
+
+def test_update_without_episode_total(tmp_path):
+    client = RecordingClient(by_id={1: media(1, None, entry=ENTRY)})
+    outcome = make(tmp_path, client).update(PATH, replace(episode(5), total_episodes=None))
+    assert outcome.message == "AniList · Show 1 · Episode 5"
 
 
 def test_update_skip_reason_propagates(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12, entry={"status": "CURRENT", "progress": 3})})
     info = AnimeInfo(anime_id=1, episode=3, current_progress=3, current_status=Status.CURRENT)
-    with pytest.raises(SkipUpdate, match="not new"):
+    with pytest.raises(SkipUpdate, match="Already recorded"):
         make(tmp_path, client).update(PATH, info)
     assert client.saves == []
 
@@ -119,13 +125,13 @@ def test_update_adds_missing_entry_when_enabled(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12)})
     info = AnimeInfo(anime_id=1, anime_name="Show 1", episode=1, total_episodes=12)
     outcome = make(tmp_path, client, add_entry_if_missing=True).update(PATH, info)
-    assert outcome.message == 'Added "Show 1" to your list with progress: 1'
+    assert outcome.message == "AniList · Show 1 · 1/12 · Added"
 
 
 def test_update_uses_the_current_list_state_not_the_cached_one(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12, entry={"status": "COMPLETED", "progress": 12})})
     info = AnimeInfo(anime_id=1, episode=5, current_progress=4, current_status=Status.CURRENT)
-    with pytest.raises(SkipUpdate, match="not in a modifiable state"):
+    with pytest.raises(SkipUpdate, match="Update skipped · Completed"):
         make(tmp_path, client).update(PATH, info)
     assert client.saves == []
 
@@ -137,7 +143,7 @@ def test_correct_changes_id_episode_and_status(tmp_path):
 
     outcome = service.correct(PATH, detected, Correction(2, episode=7, status=Status.PAUSED))
     assert client.saves == [(2, Status.PAUSED, None)]
-    assert outcome.message == 'Corrected "Show 2" (ID: 2) | ID: 1->2 | Mapped 5->7 | Status: None->PAUSED'
+    assert outcome.message == "Saved · Show 2 · #2 · Episode 7 · Paused"
 
     entry = make(tmp_path, client).cache.get(PATH, "Show")
     assert (entry.anime_id, entry.corrected, entry.info_for(5).episode) == (2, True, 7)
@@ -147,7 +153,7 @@ def test_correct_score_alone_is_one_save_without_a_status(detected):
     client, service, info = detected
     outcome = service.correct(PATH, info, Correction(1, score=8.5))
     assert (client.saves, client.scores) == ([(1, None, None)], [8.5])
-    assert outcome.message.endswith("| Score: 8.5")
+    assert outcome.message.endswith("· Score 8.5")
     assert outcome.info.current_status == Status.CURRENT
 
 
@@ -162,12 +168,12 @@ def test_correct_score_zero_clears_it(detected):
     client, service, info = detected
     outcome = service.correct(PATH, info, Correction(1, score=0))
     assert client.scores == [0]
-    assert outcome.message.endswith("| Score: cleared")
+    assert outcome.message.endswith("· Score cleared")
 
 
 def test_correct_without_changes_is_skipped(detected):
     _, service, info = detected
-    with pytest.raises(SkipUpdate, match="No correction"):
+    with pytest.raises(SkipUpdate, match="No changes"):
         service.correct(PATH, info, Correction(1))
 
 
@@ -244,7 +250,8 @@ def offline(tmp_path):
 def test_update_while_anilist_is_down_is_queued(offline):
     client, service, queue = offline
     outcome = service.update(PATH, episode(5))
-    assert "will be sent later" in outcome.message
+    assert outcome.warning
+    assert "· Queued" in outcome.message
     assert client.saves == []
     assert json.loads(queue.read_text())[0]["info"]["episode"] == 5
 
@@ -316,7 +323,7 @@ def test_a_successful_update_sends_the_queue_of_other_anime(offline):
     client.down = False
     outcome = service.update("/other/Show 2 - 02.mkv", episode(2, anime_id=2, name="Other"))
     assert client.saves == [(2, Status.CURRENT, 2), (1, Status.CURRENT, 5), (1, Status.CURRENT, 6)]
-    assert outcome.message.endswith("(+2 queued sent)")
+    assert outcome.message.endswith("· Queue: 2 synced")
     assert not queue.exists()
 
 
@@ -326,7 +333,7 @@ def test_queued_episodes_of_the_same_anime_are_sent_before_the_current_one(offli
     client.down = False
     outcome = service.update(PATH, episode(7))
     assert client.saves == [(1, Status.CURRENT, 5), (1, Status.CURRENT, 7)]
-    assert outcome.message.endswith("(+1 queued sent)")
+    assert outcome.message.endswith("· Queue: 1 synced")
     assert not queue.exists()
 
 
@@ -345,7 +352,7 @@ def test_a_skipped_update_still_sends_the_queue_since_anilist_answered(offline):
     client, service, queue = offline
     service.update("/other/Show 2 - 02.mkv", episode(2, anime_id=2, name="Other"))
     client.down = False
-    with pytest.raises(SkipUpdate, match="not new"):
+    with pytest.raises(SkipUpdate, match="Already recorded"):
         service.update(PATH, episode(3))
     assert client.saves == [(2, Status.CURRENT, 2)]
     assert not queue.exists()
@@ -357,7 +364,8 @@ def test_the_message_counts_the_queued_updates_that_were_given_up_on(offline):
     client.down = False
     client.by_id[1] = media(1, 12, entry={"status": "CURRENT", "progress": 8})
     outcome = service.update("/other/Show 2 - 02.mkv", episode(2, anime_id=2, name="Other"))
-    assert outcome.message.endswith("(+1 dropped)")
+    assert outcome.warning
+    assert outcome.message.endswith("· Queue: 1 dropped")
     assert not queue.exists()
 
 
@@ -469,13 +477,13 @@ def test_an_update_detects_the_anime_itself_when_it_was_not(undetected):
 def test_an_episode_that_could_not_be_detected_is_queued_by_its_path(undetected):
     client, service, queue = undetected
     outcome = service.update(PATH, None)
-    assert "[Group] Show - 05 [1080p].mkv will be sent later" in outcome.message
+    assert "[Group] Show - 05 [1080p].mkv · Queued" in outcome.message
     assert json.loads(queue.read_text()) == [{"path": PATH, "info": None}]
 
     client.down = False
     outcome = service.update(PATH.replace("05", "06"), None)
     assert client.saves == [(1, Status.CURRENT, 5), (1, Status.CURRENT, 6)]
-    assert outcome.message.endswith("(+1 queued sent)")
+    assert outcome.message.endswith("· Queue: 1 synced")
     assert not queue.exists()
 
 
@@ -552,7 +560,7 @@ def test_the_queue_waits_for_a_token(tmp_path, monkeypatch):
 
 def test_an_episode_watched_without_a_token_is_queued_and_says_so(tmp_path, monkeypatch):
     service = make(tmp_path, without_token(monkeypatch))
-    with pytest.raises(AniListError, match=r"episode 5 will be sent later\. No AniList token found"):
+    with pytest.raises(AniListError, match=r"Episode 5 · Queued · No AniList token found"):
         service.update(PATH, episode(5))
     assert len(service.pending.items()) == 1
 
@@ -562,7 +570,7 @@ def test_an_episode_watched_with_an_expired_token_is_queued_and_says_so(tmp_path
     client.down = True
     service = make(tmp_path, client)
     for number in (5, 6):
-        with pytest.raises(AniListError, match=rf'^"Show 1" episode {number} will be sent later\. Invalid token$'):
+        with pytest.raises(AniListError, match=rf"^Show 1 · Episode {number} · Queued · Invalid token$"):
             service.update(PATH, episode(number))
     client.down = False
     service.drain()
@@ -608,7 +616,8 @@ def test_a_correction_that_cannot_be_written_says_so(detected, monkeypatch):
     monkeypatch.setattr(cache_module, "_write_json", refuse)
     outcome = service.correct(PATH, info, Correction(2))
     assert outcome.info.anime_id == 2
-    assert outcome.message.endswith("| Only for now, as cache.json couldn't be written")
+    assert outcome.warning
+    assert outcome.message.startswith("Temporary mapping (cache write failed)")
 
 
 def test_an_update_that_can_be_neither_sent_nor_queued_says_so(offline, monkeypatch):
@@ -618,7 +627,9 @@ def test_an_update_that_can_be_neither_sent_nor_queued_says_so(offline, monkeypa
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(cache_module, "_write_json", refuse)
-    with pytest.raises(AniListError, match=r'"Show 1" episode 5 was not recorded.*maintenance.*Permission denied'):
+    with pytest.raises(
+        AniListError, match=r"Show 1 · Episode 5 · Not saved or queued.*maintenance.*Permission denied"
+    ):
         service.update(PATH, episode(5))
 
 
@@ -645,7 +656,7 @@ def test_update_on_the_outage_403_is_queued(tmp_path):
     client = Flaky(AniListError("temporarily disabled", 403, retryable=True), by_id={1: media(1, 12, entry=ENTRY)})
     service = make(tmp_path, client)
     client.down = True
-    assert "will be sent later" in service.update(PATH, episode(5)).message
+    assert "· Queued" in service.update(PATH, episode(5)).message
     assert (tmp_path / "queue.json").exists()
 
 
@@ -667,7 +678,7 @@ def test_a_correction_past_the_last_episode_is_refused(tmp_path, correction):
     entry = {"status": "CURRENT", "progress": 1}
     client = RecordingClient(by_id={2: media(2, 12, entry=entry)})
     service = make(tmp_path, client)
-    with pytest.raises(SkipUpdate, match="past the last of 12"):
+    with pytest.raises(SkipUpdate, match="out of range .*1-12"):
         service.correct(PATH, episode(13), correction)
     assert service.cache.get(PATH, "Show") is None
 
@@ -691,7 +702,7 @@ def test_a_corrected_entry_without_an_episode_count_gets_it_later(tmp_path):
 def test_the_message_names_a_changed_status(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12, entry={"status": "PLANNING", "progress": 0})})
     outcome = make(tmp_path, client).update(PATH, episode(1))
-    assert outcome.message == 'Updated "Show 1" to CURRENT with progress: 1'
+    assert outcome.message == "AniList · Show 1 · 1/12 · Watching"
 
 
 def test_detecting_updating_and_correcting_with_the_requests_lua_sends(monkeypatch, tmp_path):

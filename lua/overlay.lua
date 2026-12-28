@@ -258,7 +258,7 @@ local function paste()
         if success and result and result.status == 0 and result.stdout then
             append((result.stdout:gsub("[\r\n]+$", "")))
         else
-            mp.osd_message("Clipboard paste failed", 2)
+            mp.osd_message("Couldn't paste.", 5)
         end
     end)
 end
@@ -278,19 +278,19 @@ end
 local function submit()
     if state.generation ~= deps.generation() then
         close()
-        return mp.osd_message("The file changed, correction cancelled.", 3)
+        return mp.osd_message("File changed. Edits cancelled.", 3)
     end
 
     local picked = state.results[state.selected]
     if not picked then
-        return mp.osd_message("Search for the anime and pick it from the results.", 2)
+        return mp.osd_message("Select an anime first.", 5)
     end
 
     local episode
     if state.episode ~= "" then
         episode = tonumber(state.episode)
         if episode < 1 then
-            return mp.osd_message("Episode override must be a positive number.", 2)
+            return mp.osd_message("Enter an episode above 0.", 5)
         end
     end
 
@@ -301,8 +301,8 @@ local function submit()
         local value = text == "" and 0 or tonumber(text)
         if not text:match(format.decimal and "^%d*%.?%d?$" or "^%d*$") or not value or value > format.max then
             return mp.osd_message(
-                string.format("Score must be 0-%g (%s).", format.max, format.decimal and "one decimal" or "whole number"),
-                3
+                string.format("Enter a score from 0 to %g (%s).", format.max, format.decimal and "up to one decimal" or "whole numbers"),
+                5
             )
         end
         -- Only what was typed is sent; a score read for the detected anime isn't copied to another one.
@@ -319,7 +319,7 @@ local function submit()
     }
     local info, generation = state.info, state.generation
     close()
-    mp.osd_message("Applying correction...", 2)
+    mp.osd_message("Saving changes…", 2)
 
     applying = true
     deps.backend.call("correct", { info = info, correction = correction }, function(response)

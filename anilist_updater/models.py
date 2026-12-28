@@ -16,6 +16,11 @@ class Status(StrEnum):
     REPEATING = "REPEATING"
     DROPPED = "DROPPED"
 
+    @property
+    def label(self) -> str:
+        """Readable status for playback notifications."""
+        return {Status.CURRENT: "Watching", Status.REPEATING: "Rewatching"}.get(self, self.title())
+
 
 def _known(cls: type, data: Mapping[str, Any]) -> dict[str, Any]:
     names = {f.name for f in fields(cls)}
@@ -154,3 +159,4 @@ class Outcome:
     message: str | None = None
     results: list[dict[str, Any]] | None = None
     score: dict[str, Any] | None = None
+    warning: bool = False

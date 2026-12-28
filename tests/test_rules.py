@@ -22,13 +22,13 @@ def test_planning_and_paused_become_current(status):
 
 @pytest.mark.parametrize("episode", [2, 3])
 def test_old_episode_is_skipped(episode):
-    with pytest.raises(SkipUpdate, match="not new"):
+    with pytest.raises(SkipUpdate, match="Already recorded"):
         plan_update(info(episode=episode), Options())
 
 
 @pytest.mark.parametrize("status", [Status.COMPLETED, Status.DROPPED])
 def test_unmodifiable_status_is_skipped(status):
-    with pytest.raises(SkipUpdate, match="modifiable"):
+    with pytest.raises(SkipUpdate, match="Update skipped"):
         plan_update(info(status), Options())
 
 
@@ -50,7 +50,7 @@ def test_rewatching_keeps_status_and_records_new_episodes():
 
 @pytest.mark.parametrize("episode", [2, 3])
 def test_rewatching_an_old_episode_is_skipped(episode):
-    with pytest.raises(SkipUpdate, match="not new"):
+    with pytest.raises(SkipUpdate, match="Already recorded"):
         plan_update(info(Status.REPEATING, progress=3, episode=episode), Options())
 
 
@@ -67,7 +67,7 @@ def test_the_last_episode_of_a_rewatch_completes_when_enabled(flag, expected):
 
 
 def test_completed_first_episode_is_no_rewatch_by_default():
-    with pytest.raises(SkipUpdate, match="modifiable"):
+    with pytest.raises(SkipUpdate, match="Update skipped"):
         plan_update(info(Status.COMPLETED, progress=12, episode=1), Options())
 
 

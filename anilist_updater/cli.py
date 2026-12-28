@@ -66,6 +66,7 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "kind": "success",
         "message": outcome.message,
+        **({"warning": True} if outcome.warning else {}),
         "info": outcome.info.to_dict() if outcome.info else None,
         "results": outcome.results,
         "score": outcome.score,

@@ -32,21 +32,29 @@ class Drained:
 
     def suffix(self) -> str:
         """The note for an action's message, empty when nothing happened."""
-        parts = [f"{self.sent} queued sent"] * bool(self.sent) + [f"{self.dropped} dropped"] * bool(self.dropped)
-        return f" (+{', '.join(parts)})" if parts else ""
+        parts = [f"{self.sent} synced"] * bool(self.sent) + [f"{self.dropped} dropped"] * bool(self.dropped)
+        return f" · Queue: {', '.join(parts)}" if parts else ""
 
 
 def _update_message(before: AnimeInfo, after: AnimeInfo, saves: list[Save]) -> str:
     name = before.anime_name or before.guessed_name
+    progress = (
+        f"{after.current_progress}/{after.total_episodes}"
+        if after.total_episodes
+        else f"Episode {after.current_progress}"
+    )
+    parts = ["AniList", name, progress]
     if before.current_progress is None and before.current_status is None:
-        return f'Added "{name}" to your list with progress: {after.current_progress}'
-    if len(saves) > 1 or after.current_status != before.current_status:
-        return f'Updated "{name}" to {after.current_status} with progress: {after.current_progress}'
-    return f'Updated "{name}" to: {after.current_progress}'
+        parts.append("Added")
+        if after.current_status == Status.COMPLETED:
+            parts.append(Status.COMPLETED.label)
+    elif after.current_status and (len(saves) > 1 or after.current_status != before.current_status):
+        parts.append(after.current_status.label)
+    return " · ".join(parts)
 
 
 def _label(path: str, info: AnimeInfo | None) -> str:
-    return f'"{info.anime_name or info.guessed_name}" episode {info.episode}' if info else Path(path).name
+    return f"{info.anime_name or info.guessed_name} · Episode {info.episode}" if info else Path(path).name
 
 
 class Service:
@@ -156,13 +164,11 @@ class Service:
         try:
             self.pending.add(path, info)
         except OSError as e:
-            raise AniListError(
-                f"{_label(path, info)} was not recorded. {reason} Nor could it be queued: {e}"
-            ) from e
-        message = f"{_label(path, info)} will be sent later. {reason}"
+            raise AniListError(f"{_label(path, info)} · Not saved or queued · {reason} · {e}") from e
+        message = f"{_label(path, info)} · Queued · {reason}"
         if reason.status in AUTH_ERRORS:  # for the user to fix, so shown as an error
             raise AniListError(message, reason.status) from reason
-        return Outcome(info, message)
+        return Outcome(info, message, warning=True)
 
     def info(self, path: str) -> Outcome:
         """Detect the anime and episode for a file and, if AniList had to be asked, send the queue."""
@@ -235,7 +241,9 @@ class Service:
         finally:
             self.cache.save()
         drained = first + self.drain(seen)
-        return Outcome(updated, _update_message(before, updated, saves) + drained.suffix())
+        return Outcome(
+            updated, _update_message(before, updated, saves) + drained.suffix(), warning=bool(drained.dropped)
+        )
 
     def correct(self, path: str, info: AnimeInfo | None, correction: Correction) -> Outcome:
         """Apply the user's fixes to a detection: the AniList entry, the episode mapping and the status.
@@ -250,24 +258,24 @@ class Service:
         changes = []
         id_changed = info.anime_id != correction.anime_id
         if id_changed:
-            changes.append(f"ID: {info.anime_id or '?'}->{correction.anime_id}")
+            changes.append(f"#{correction.anime_id}")
             info = refresh(self.client, info, correction.anime_id)
 
         current_episode = info.episode or info.absolute_episode
         episode = max(1, correction.episode or current_episode)
         if (correction.episode or id_changed) and info.total_episodes and episode > info.total_episodes:
-            raise SkipUpdate(f"Episode {episode} is past the last of {info.total_episodes}.")
+            raise SkipUpdate(f"Episode {episode} out of range (1-{info.total_episodes}).")
         episode_changed = episode != current_episode
         if episode_changed:
-            changes.append(f"Mapped {info.absolute_episode}->{episode}")
+            changes.append(f"Episode {episode}")
 
         status = correction.status if correction.status != info.current_status else None
         score = correction.score
         if status or score is not None:
             if status:
-                changes.append(f"Status: {info.current_status or 'None'}->{status}")
+                changes.append(status.label)
             if score is not None:
-                changes.append(f"Score: {score:g}" if score else "Score: cleared")
+                changes.append(f"Score {score:g}" if score else "Score cleared")
             if id_changed or episode_changed:  # kept even if AniList refuses what follows
                 self.cache.put(path, replace(info, episode=episode), corrected=True)
                 self.cache.save()
@@ -275,11 +283,13 @@ class Service:
             info = replace(info, current_status=status or info.current_status)
 
         if not changes:
-            raise SkipUpdate("No correction changes detected.")
+            raise SkipUpdate("No changes.")
 
         info = replace(info, episode=episode)
         self.cache.put(path, info, corrected=id_changed or episode_changed)
-        if not self.cache.save() and (id_changed or episode_changed):
-            changes.append("Only for now, as cache.json couldn't be written")
+        temporary = not self.cache.save() and (id_changed or episode_changed)
+        heading = "Temporary mapping (cache write failed)" if temporary else "Saved"
         self.drain()
-        return Outcome(info, f'Corrected "{info.anime_name}" (ID: {info.anime_id}) | ' + " | ".join(changes))
+        return Outcome(
+            info, " · ".join([heading, info.anime_name or info.guessed_name, *changes]), warning=temporary
+        )
