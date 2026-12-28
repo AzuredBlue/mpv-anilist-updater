@@ -102,7 +102,7 @@ def test_update_records_progress_and_caches(tmp_path):
     outcome = service.update(PATH, service.info(PATH).info)
 
     assert client.saves == [(1, Status.CURRENT, 5)]
-    assert outcome.message == "AniList · Show 1 · 5/12"
+    assert outcome.message == "Show 1 · 5/12"
     assert outcome.info.current_progress == 5
     assert make(tmp_path, client).cache.get(PATH, "Show").current_progress == 5
 
@@ -110,7 +110,7 @@ def test_update_records_progress_and_caches(tmp_path):
 def test_update_without_episode_total(tmp_path):
     client = RecordingClient(by_id={1: media(1, None, entry=ENTRY)})
     outcome = make(tmp_path, client).update(PATH, replace(episode(5), total_episodes=None))
-    assert outcome.message == "AniList · Show 1 · Episode 5"
+    assert outcome.message == "Show 1 · Episode 5"
 
 
 def test_update_skip_reason_propagates(tmp_path):
@@ -125,7 +125,7 @@ def test_update_adds_missing_entry_when_enabled(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12)})
     info = AnimeInfo(anime_id=1, anime_name="Show 1", episode=1, total_episodes=12)
     outcome = make(tmp_path, client, add_entry_if_missing=True).update(PATH, info)
-    assert outcome.message == "AniList · Show 1 · 1/12 · Added"
+    assert outcome.message == "Show 1 · 1/12 · Added"
 
 
 def test_update_uses_the_current_list_state_not_the_cached_one(tmp_path):
@@ -704,7 +704,7 @@ def test_a_corrected_entry_gets_what_it_lacks_later(tmp_path, field, value):
 def test_the_message_names_a_changed_status(tmp_path):
     client = RecordingClient(by_id={1: media(1, 12, entry={"status": "PLANNING", "progress": 0})})
     outcome = make(tmp_path, client).update(PATH, episode(1))
-    assert outcome.message == "AniList · Show 1 · 1/12 · Watching"
+    assert outcome.message == "Show 1 · 1/12 · Watching"
 
 
 def test_detecting_updating_and_correcting_with_the_requests_lua_sends(monkeypatch, tmp_path):

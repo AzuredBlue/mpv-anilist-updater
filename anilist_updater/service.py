@@ -43,7 +43,7 @@ def _update_message(before: AnimeInfo, after: AnimeInfo, saves: list[Save]) -> s
         if after.total_episodes
         else f"Episode {after.current_progress}"
     )
-    parts = ["AniList", name, progress]
+    parts = [name, progress]
     if before.current_progress is None and before.current_status is None:
         parts.append("Added")
         if after.current_status == Status.COMPLETED:
