@@ -797,7 +797,7 @@ def test_partial_list_state_cannot_overwrite_progress(tmp_path, monkeypatch, ent
 
 
 @pytest.mark.parametrize(
-    "saved", [{}, {"status": "CURRENT", "progress": None}, ENTRY, {"status": "DROPPED", "progress": 5}]
+    "saved", [{}, {"status": "CURRENT", "progress": None}, ENTRY, {"status": "UNKNOWN", "progress": 5}]
 )
 def test_unconfirmed_save_is_queued(tmp_path, monkeypatch, saved):
     client = AniListClient("token")
@@ -844,3 +844,15 @@ def test_update_without_lock_support(tmp_path, monkeypatch, read_only):
     monkeypatch.setattr(cache_module.time, "sleep", lambda _: pytest.fail("unexpected lock wait"))
     service.update(PATH, episode(5))
     assert client.saves == [(1, Status.CURRENT, 5)]
+
+
+def test_save_uses_the_status_anilist_returns(tmp_path, monkeypatch):
+    client = AniListClient("token")
+    saved = {"status": "COMPLETED", "progress": 12}
+    responses = iter([{"Media": media(1, 12, entry=ENTRY)}, {"SaveMediaListEntry": saved}])
+    monkeypatch.setattr(client, "_post", lambda *_: next(responses))
+    service = make(tmp_path, client, set_to_completed_after_last_episode_current=False)
+    outcome = service.update(PATH, episode(12))
+    assert outcome.info.current_status == Status.COMPLETED
+    assert outcome.info.current_progress == 12
+    assert not service.pending.items()
