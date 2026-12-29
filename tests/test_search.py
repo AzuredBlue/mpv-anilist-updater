@@ -49,7 +49,9 @@ def test_search_titles_flattens_matches(monkeypatch):
 def test_search_action_returns_results_and_score_without_touching_the_cache(monkeypatch):
     score = {"format": "POINT_10_DECIMAL", "value": 8.5}
     monkeypatch.setattr(AniListClient, "from_token_file", lambda: AniListClient(None))
-    monkeypatch.setattr(AniListClient, "search_titles", lambda _self, query, anime_id: ([{"id": anime_id, "title": query}], score))
+    monkeypatch.setattr(
+        AniListClient, "search_titles", lambda _self, query, anime_id: ([{"id": anime_id, "title": query}], score)
+    )
     monkeypatch.setattr(cli, "Cache", lambda *_: pytest.fail("search must not load the cache"))
 
     response = cli.handle({"action": "search", "query": "aoashi", "anime_id": 1})
