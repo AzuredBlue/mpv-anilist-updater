@@ -1,6 +1,8 @@
 import errno
 import json
+import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from fakes import FakeClient, media
@@ -841,7 +843,10 @@ def test_update_without_lock_support(tmp_path, monkeypatch, read_only):
         monkeypatch.setattr(cache_module.msvcrt, "locking", unsupported)
     else:
         monkeypatch.setattr(cache_module.fcntl, "flock", unsupported)
-    monkeypatch.setattr(cache_module.time, "sleep", lambda _: pytest.fail("unexpected lock wait"))
+    clock = SimpleNamespace(
+        monotonic=time.monotonic, time=time.time, sleep=lambda _: pytest.fail("unexpected lock wait")
+    )
+    monkeypatch.setattr(cache_module, "time", clock)
     service.update(PATH, episode(5))
     assert client.saves == [(1, Status.CURRENT, 5)]
 
