@@ -360,7 +360,13 @@ class Pending:
             bool: Whether this run can send updates.
         """
         # Keep the file so all waiters lock the same inode, including mpv's detached shutdown retry.
-        with self._path.with_name("progress.lock").open("a+b") as lock:
+        try:
+            lock = self._path.with_name("progress.lock").open("a+b")
+        except OSError:
+            # A read-only installation can still send updates.
+            yield True
+            return
+        with lock:
             lock.seek(0)
             deadline = time.monotonic() + LOCK_WAIT
             while True:
@@ -369,14 +375,18 @@ class Pending:
                         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
                     else:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
+                except OSError as e:
+                    if not isinstance(e, BlockingIOError) and not (
+                        os.name == "nt" and isinstance(e, PermissionError)
+                    ):
+                        break  # The filesystem may not support locking.
                     if time.monotonic() >= deadline:
                         yield False
                         return
                     time.sleep(0.05)
                 else:
-                    yield True
-                    return
+                    break
+            yield True
 
     def _write(self, items: list[dict[str, Any]]) -> None:
         if items:

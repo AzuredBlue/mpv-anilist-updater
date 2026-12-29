@@ -1,3 +1,4 @@
+import errno
 import json
 from dataclasses import replace
 
@@ -817,4 +818,29 @@ def test_queue_from_before_covers_is_removed_after_sync(tmp_path):
     assert service.drain().sent == 1
     assert not queue.exists()
     assert service.drain().sent == 0
+    assert client.saves == [(1, Status.CURRENT, 5)]
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_update_without_lock_support(tmp_path, monkeypatch, read_only):
+    client = RecordingClient(by_id={1: media(1, 12, entry=ENTRY)})
+    service = make(tmp_path, client)
+    original = type(tmp_path).open
+
+    def open_file(path, *args, **kwargs):
+        if path.name == "progress.lock":
+            raise PermissionError
+        return original(path, *args, **kwargs)
+
+    def unsupported(*_args):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    if read_only:
+        monkeypatch.setattr(type(tmp_path), "open", open_file)
+    elif cache_module.os.name == "nt":
+        monkeypatch.setattr(cache_module.msvcrt, "locking", unsupported)
+    else:
+        monkeypatch.setattr(cache_module.fcntl, "flock", unsupported)
+    monkeypatch.setattr(cache_module.time, "sleep", lambda _: pytest.fail("unexpected lock wait"))
+    service.update(PATH, episode(5))
     assert client.saves == [(1, Status.CURRENT, 5)]
