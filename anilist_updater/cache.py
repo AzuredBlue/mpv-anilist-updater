@@ -336,7 +336,13 @@ class Pending:
 
     def _read(self, *, replacing: bool = False) -> list[dict[str, Any]]:
         raw = _read_json(self._path, list, replacing=replacing)
-        return [item for item in raw if isinstance(item, dict) and isinstance(item.get("path"), str)]
+        items = [item for item in raw if isinstance(item, dict) and isinstance(item.get("path"), str)]
+        # Older queues lack these fields. Match the defaults used when adding or removing the same item.
+        for item in items:
+            if isinstance(info := item.get("info"), dict) and info:
+                info.setdefault("cover", None)
+                info.setdefault("mal_id", None)
+        return items
 
     def _locked(self) -> AbstractContextManager[bool]:
         return _locked(self._path.with_suffix(".lock"))

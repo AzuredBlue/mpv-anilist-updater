@@ -805,3 +805,16 @@ def test_unconfirmed_save_is_queued(tmp_path, monkeypatch, saved):
     service = make(tmp_path, client)
     assert "Queued" in service.update(PATH, episode(5)).message
     assert service.pending.items() == [(PATH, episode(5))]
+
+
+def test_queue_from_before_covers_is_removed_after_sync(tmp_path):
+    client = RecordingClient(by_id={1: media(1, 12, entry=ENTRY)})
+    service = make(tmp_path, client)
+    queue = tmp_path / "queue.json"
+    old = episode(5).to_dict()
+    del old["cover"]
+    queue.write_text(json.dumps([{"path": PATH, "info": old}]), encoding="utf-8")
+    assert service.drain().sent == 1
+    assert not queue.exists()
+    assert service.drain().sent == 0
+    assert client.saves == [(1, Status.CURRENT, 5)]
