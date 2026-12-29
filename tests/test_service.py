@@ -772,3 +772,24 @@ def test_detection_before_a_queue_drain_cannot_lower_progress(tmp_path):
     client.search = search
     service.info(PATH)
     assert not client.saves
+
+
+@pytest.mark.parametrize("entry", [{}, {"status": "CURRENT", "progress": None}, {"progress": 9}, "missing"])
+def test_partial_list_state_cannot_overwrite_progress(tmp_path, monkeypatch, entry):
+    incomplete = media(1, 12, entry=entry)
+    if entry == "missing":
+        del incomplete["mediaListEntry"]
+    client = AniListClient("token")
+    saves = []
+
+    def respond(_query, variables):
+        if "mediaId" in variables:
+            saves.append(variables)
+            return {"SaveMediaListEntry": ENTRY}
+        return {"Media": incomplete}
+
+    monkeypatch.setattr(client, "_post", respond)
+    service = make(tmp_path, client, add_entry_if_missing=True)
+    service.update(PATH, episode(5))
+    assert not saves
+    assert service.pending.items() == [(PATH, episode(5))]

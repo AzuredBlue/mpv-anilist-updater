@@ -98,6 +98,36 @@ _MEDIA_BY_ID = """
 """
 
 
+def _valid_entry(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.get("status") in tuple(Status)
+        and type(entry.get("progress")) is int
+        and entry["progress"] >= 0
+    )
+
+
+def _checked_media(media: object) -> dict[str, Any]:
+    # Only an explicit null means the anime is missing from the list.
+    if (
+        not isinstance(media, dict)
+        or type(media.get("id")) is not int
+        or not isinstance(media.get("title"), dict)
+        or "episodes" not in media
+        or "mediaListEntry" not in media
+    ):
+        raise AniListError("AniList sent incomplete media data.", retryable=True)
+    if media["mediaListEntry"] is not None and not _valid_entry(media["mediaListEntry"]):
+        raise AniListError("AniList sent incomplete list data.", retryable=True)
+    return media
+
+
+def _media_page(page: object) -> list[dict[str, Any]]:
+    if not isinstance(page, dict) or not isinstance(page.get("media"), list):
+        raise AniListError("AniList sent an incomplete page.", retryable=True)
+    return [_checked_media(media) for media in page["media"]]
+
+
 def media_title(media: dict[str, Any]) -> str | None:
     """The romaji title, or the English one when there is none."""
     return media["title"].get("romaji") or media["title"].get("english")
@@ -179,7 +209,7 @@ class AniListClient:
         if errors := payload.get("errors"):
             raise _refusal(errors[0].get("message", "Unknown error"), errors[0].get("status"))
         data = payload.get("data")
-        if not data or None in data.values():
+        if not isinstance(data, dict) or not data or None in data.values():
             raise AniListError("AniList sent an unreadable response.", retryable=True)
         return data
 
@@ -207,8 +237,8 @@ class AniListClient:
             variables |= {f"s{i}": title, f"y{i}": year * 10000 if year else 1}
         data = self._post(_search_query(len(wanted), user_lists=bool(self._token)), variables)
         for i, (title, year) in enumerate(wanted):
-            user = data[f"User{i}"]["media"] if self._token else []
-            everything = data[f"Global{i}"]["media"]
+            user = _media_page(data.get(f"User{i}")) if self._token else []
+            everything = _media_page(data.get(f"Global{i}"))
             self._searches[title, year, tuple(formats)] = (user, everything)
             for media in [*user, *everything]:
                 self._entries.setdefault(media["id"], media)
@@ -232,7 +262,7 @@ class AniListClient:
         """
         wanted = [i for i in dict.fromkeys(ids) if i not in self._entries][:50]
         if wanted:
-            for media in self._post(_BY_IDS, {"ids": wanted})["Page"]["media"]:
+            for media in _media_page(self._post(_BY_IDS, {"ids": wanted}).get("Page")):
                 self._entries[media["id"]] = media
         return {i: self._entries[i] for i in ids if i in self._entries}
 
@@ -296,11 +326,14 @@ class AniListClient:
             AniListError: If the request fails.
         """
         try:
-            return self._post(_MEDIA_BY_ID, {"id": anime_id})["Media"]
+            media = _checked_media(self._post(_MEDIA_BY_ID, {"id": anime_id}).get("Media"))
         except AniListError as e:
             if e.status == 404:
                 raise SkipUpdate(f"Could not find anime with AniList ID {anime_id}.") from e
             raise
+        if media["id"] != anime_id:
+            raise AniListError("AniList returned a different anime.", retryable=True)
+        return media
 
     def save_entry(
         self,

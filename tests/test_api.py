@@ -5,6 +5,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+from fakes import media
 
 from anilist_updater import api
 from anilist_updater.errors import AniListError, SkipUpdate
@@ -61,13 +62,13 @@ def test_prefetch_searches_in_one_request_and_search_answers_from_it(monkeypatch
 
     def fake_post(_query, variables):
         calls.append(variables)
-        return {f"{page}{i}": {"media": [{"id": i}]} for i in range(3) for page in ("User", "Global")}
+        return {f"{page}{i}": {"media": [media(i, 12)]} for i in range(3) for page in ("User", "Global")}
 
     client = api.AniListClient("token")
     monkeypatch.setattr(client, "_post", fake_post)
     client.prefetch([("Show Season 2", 2023), ("Show", 2023), ("Show Season 2", None), ("Show", 2023)], ["TV"])
-    assert client.search("Show", 2023, ["TV"]) == ([{"id": 1}], [{"id": 1}])
-    assert client.search("Show Season 2", None, ["TV"]) == ([{"id": 2}], [{"id": 2}])
+    assert client.search("Show", 2023, ["TV"]) == ([media(1, 12)], [media(1, 12)])
+    assert client.search("Show Season 2", None, ["TV"]) == ([media(2, 12)], [media(2, 12)])
     assert len(calls) == 1
     assert calls[0] == {
         "formats": ["TV"],
@@ -85,11 +86,11 @@ def test_without_a_token_the_search_skips_the_user_list_pages(monkeypatch):
 
     def fake_post(query, _variables):
         queries.append(query)
-        return {"Global0": {"media": [{"id": 1}]}}
+        return {"Global0": {"media": [media(1, 12)]}}
 
     client = api.AniListClient(None)
     monkeypatch.setattr(client, "_post", fake_post)
-    assert client.search("Show", None, ["TV"]) == ([], [{"id": 1}])
+    assert client.search("Show", None, ["TV"]) == ([], [media(1, 12)])
     assert "Global0" in queries[0]
     assert "User" not in queries[0]
 
@@ -112,7 +113,9 @@ def test_search_makes_a_request_only_for_a_search_not_made_yet(monkeypatch):
 def test_media_by_id_asks_for_the_mal_id(monkeypatch):
     queries = []
     monkeypatch.setattr(
-        api.AniListClient, "_post", lambda _self, query, _variables: queries.append(query) or {"Media": {}}
+        api.AniListClient,
+        "_post",
+        lambda _self, query, _variables: queries.append(query) or {"Media": media(1, 12)},
     )
 
     api.AniListClient("token").media_by_id(1)
@@ -231,12 +234,29 @@ def test_related_asks_once_and_only_for_entries_not_seen(monkeypatch):
     def fake_post(_query, variables):
         calls.append(variables)
         if "ids" in variables:
-            return {"Page": {"media": [{"id": i} for i in variables["ids"]]}}
-        return {"User0": {"media": []}, "Global0": {"media": [{"id": 1}]}}
+            return {"Page": {"media": [media(i, 12) for i in variables["ids"]]}}
+        return {"User0": {"media": []}, "Global0": {"media": [media(1, 12)]}}
 
     client = api.AniListClient("token")
     monkeypatch.setattr(client, "_post", fake_post)
     client.search("Show", None, ["TV"])
     for _ in range(2):
-        assert client.related([1, 2, 2]) == {1: {"id": 1}, 2: {"id": 2}}
+        assert client.related([1, 2, 2]) == {1: media(1, 12), 2: media(2, 12)}
     assert calls[1:] == [{"ids": [2]}]
+
+
+@pytest.mark.parametrize("page", [None, {}, {"media": None}, {"media": [{"id": 1}]}])
+def test_incomplete_search_is_retryable(monkeypatch, page):
+    client = api.AniListClient("token")
+    monkeypatch.setattr(client, "_post", lambda *_: {"Global0": page, "User0": {"media": []}})
+    with pytest.raises(AniListError) as caught:
+        client.search("Show", None, ["TV"])
+    assert caught.value.retryable
+
+
+def test_wrong_media_id_is_retryable(monkeypatch):
+    client = api.AniListClient("token")
+    monkeypatch.setattr(client, "_post", lambda *_: {"Media": media(2, 12)})
+    with pytest.raises(AniListError) as caught:
+        client.media_by_id(1)
+    assert caught.value.retryable
