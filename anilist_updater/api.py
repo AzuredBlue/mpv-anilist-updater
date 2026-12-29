@@ -352,8 +352,18 @@ class AniListClient:
 
         Returns:
             dict[str, Any]: The saved entry's `status` and `progress`.
+
+        Raises:
+            AniListError: If AniList fails to confirm the update.
         """
         self.require_token()
         variables = {"mediaId": anime_id, "status": status, "progress": progress, "score": score}
         variables = {k: v for k, v in variables.items() if v is not None}
-        return self._post(_SAVE_ENTRY, variables)["SaveMediaListEntry"]
+        saved = self._post(_SAVE_ENTRY, variables).get("SaveMediaListEntry")
+        if (
+            not _valid_entry(saved)
+            or (progress is not None and saved["progress"] != progress)
+            or (status is not None and saved["status"] != status)
+        ):
+            raise AniListError("AniList did not confirm the update.", retryable=True)
+        return saved

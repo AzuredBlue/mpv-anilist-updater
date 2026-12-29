@@ -793,3 +793,15 @@ def test_partial_list_state_cannot_overwrite_progress(tmp_path, monkeypatch, ent
     service.update(PATH, episode(5))
     assert not saves
     assert service.pending.items() == [(PATH, episode(5))]
+
+
+@pytest.mark.parametrize(
+    "saved", [{}, {"status": "CURRENT", "progress": None}, ENTRY, {"status": "DROPPED", "progress": 5}]
+)
+def test_unconfirmed_save_is_queued(tmp_path, monkeypatch, saved):
+    client = AniListClient("token")
+    responses = iter([{"Media": media(1, 12, entry=ENTRY)}, {"SaveMediaListEntry": saved}])
+    monkeypatch.setattr(client, "_post", lambda *_: next(responses))
+    service = make(tmp_path, client)
+    assert "Queued" in service.update(PATH, episode(5)).message
+    assert service.pending.items() == [(PATH, episode(5))]
