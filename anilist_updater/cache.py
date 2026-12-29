@@ -342,7 +342,7 @@ class Pending:
         return _locked(self._path.with_suffix(".lock"))
 
     def sending(self) -> AbstractContextManager[bool]:
-        """Held by the one run that sends the queue; False when another has it, so their saves don't cross."""
+        """Held by the one run sending progress updates; False when another has it, so their saves don't cross."""
         return _locked(self._path.with_name("sending.lock"))
 
     def _write(self, items: list[dict[str, Any]]) -> None:

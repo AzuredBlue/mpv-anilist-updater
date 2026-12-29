@@ -747,3 +747,28 @@ def test_new_episode_count_rules_out_a_cached_episode(tmp_path):
     with pytest.raises(SkipUpdate, match="out of range"):
         service.update(path, detected)
     assert not client.saves
+
+
+def test_two_live_updates_do_not_lower_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_module, "LOCK_WAIT", 0.1)
+    older, newer = Shared(), Shared()
+    older.entry = newer.entry = {"status": "CURRENT", "progress": 4}
+    service, other = make(tmp_path, older), make(tmp_path, newer)
+    older.between = lambda: other.update(PATH, episode(6))
+    service.update(PATH, episode(5))
+    other.drain()
+    assert older.entry["progress"] == 6
+
+
+def test_detection_before_a_queue_drain_cannot_lower_progress(tmp_path):
+    client = RecordingClient(user=[media(1, 12, entry=ENTRY)], by_id={1: media(1, 12, entry=ENTRY)})
+    service = make(tmp_path, client)
+
+    def search(*_args):
+        client.by_id[1]["mediaListEntry"] = {"status": "CURRENT", "progress": 6}
+        service.pending.add(PATH, episode(5))
+        return client.user, []
+
+    client.search = search
+    service.info(PATH)
+    assert not client.saves

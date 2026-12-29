@@ -105,7 +105,7 @@ class Service:
     def _send(self, path: str, queued: AnimeInfo | None, seen: dict[int, AnimeInfo]) -> str | AniListError:
         """Try one queued update: "sent", "dropped" (can't be done, ever), "failed" (kept) or why to wait."""
         try:
-            info = self._mapped(path, queued) if queued else self._detect(path, seen)
+            info = self._mapped(path, queued) if queued else self._detect(path, {})
             info, _, updated = self._apply(path, info, seen)
         except SkipUpdate as e:
             log.info("Dropped queued update (%s): %s", _label(path, queued), e)
@@ -122,42 +122,30 @@ class Service:
         log.info('Sent queued update: "%s" to %s', info.anime_name, updated.current_progress)
         return "sent"
 
-    def drain(self, seen: dict[int, AnimeInfo] | None = None, anime_id: int | None = None) -> Drained:
-        """Send the queued updates, oldest first. Only called once a request has just worked.
-
-        Each one leaves the queue only after it is saved, so a run killed in between sends it again; the
-        second time the episode is no longer new and is dropped. Failures never escape: the action it runs in
-        goes on, an update that failed unexpectedly stays queued, and AniList failing again stops the rest.
-
-        Args:
-            seen (dict[int, AnimeInfo] | None): Entries already read this run, to not read them again.
-            anime_id (int | None): Send only the updates of this anime, and those not detected yet.
-
-        Returns:
-            Drained: How many updates were sent and dropped, and whether AniList made it stop.
-        """
-
-        def wanted() -> list[tuple[str, AnimeInfo | None]]:
-            items = self.pending.items()
-            return [(path, info) for path, info in items if not info or anime_id in {None, info.anime_id}]
-
-        if not wanted():
+    def drain(self) -> Drained:
+        """Send queued updates oldest first, reading list state only once the sending lock is held."""
+        if not self.pending.items():
             return Drained()
-        sent = dropped = 0
-        seen = {} if seen is None else seen
-        waiting = None
         with self.pending.sending() as alone:
             if not alone:
-                return Drained(waiting=AniListError("Another mpv is sending the queue.", retryable=True))
-            for path, queued in wanted():
-                result = self._send(path, queued, seen)
-                if isinstance(result, AniListError):
-                    waiting = result
-                    break
-                sent += result == "sent"
-                dropped += result == "dropped"
-                if result != "failed":
-                    self.pending.remove(path, queued)
+                return Drained(waiting=AniListError("Another mpv is sending updates.", retryable=True))
+            return self._drain({})
+
+    def _drain(self, seen: dict[int, AnimeInfo], anime_id: int | None = None) -> Drained:
+        """Under the sending lock, optionally limit the drain to one anime and undetected files."""
+        sent = dropped = 0
+        waiting = None
+        for path, queued in self.pending.items():
+            if queued and anime_id not in {None, queued.anime_id}:
+                continue
+            result = self._send(path, queued, seen)
+            if isinstance(result, AniListError):
+                waiting = result
+                break
+            sent += result == "sent"
+            dropped += result == "dropped"
+            if result != "failed":
+                self.pending.remove(path, queued)
         self.cache.save()
         return Drained(sent, dropped, waiting)
 
@@ -176,7 +164,7 @@ class Service:
         seen = {}
         info = self._detect(path, seen)
         if seen:  # it is reachable
-            self.drain(seen)
+            self.drain()
         return Outcome(info)
 
     def _detect(self, path: str, seen: dict[int, AnimeInfo]) -> AnimeInfo:
@@ -220,15 +208,18 @@ class Service:
         If AniList can't be reached, or has no valid token, the update is queued instead. Queued episodes of the
         same anime go first, so they don't land behind this one; the other queued ones are sent once it has
         worked, or been skipped after AniList answered.
-
-        Raises:
-            AniListError: If AniList refuses the update, for a reason waiting won't fix, or the token is at fault.
-            SkipUpdate: If the episode shouldn't be recorded.
         """
+        # Two players must not both read the same progress and then save in reverse order.
+        with self.pending.sending() as alone:
+            if not alone:
+                return self._queue(path, info, AniListError("Another mpv is sending updates.", retryable=True))
+            return self._update(path, info)
+
+    def _update(self, path: str, info: AnimeInfo | None) -> Outcome:
         seen, first = {}, Drained()
         try:
             info = self._mapped(path, info) if info else self._detect(path, seen)
-            first = self.drain(seen, info.anime_id)
+            first = self._drain(seen, info.anime_id)
             if first.waiting:
                 raise first.waiting
             before, saves, updated = self._apply(path, info, seen)
@@ -237,11 +228,11 @@ class Service:
                 raise
             return self._queue(path, info, e)
         except SkipUpdate:
-            self.drain(seen)
+            self._drain(seen)
             raise
         finally:
             self.cache.save()
-        drained = first + self.drain(seen)
+        drained = first + self._drain(seen)
         return Outcome(
             updated, _update_message(before, updated, saves) + drained.suffix(), warning=bool(drained.dropped)
         )
