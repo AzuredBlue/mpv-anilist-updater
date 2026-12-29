@@ -14,6 +14,11 @@ from typing import Any, Self, TypeVar
 from .models import AnimeInfo, Options, Status
 from .release import fold_title, parse_release
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
@@ -347,9 +352,31 @@ class Pending:
     def _locked(self) -> AbstractContextManager[bool]:
         return _locked(self._path.with_suffix(".lock"))
 
-    def sending(self) -> AbstractContextManager[bool]:
-        """Held by the one run sending progress updates; False when another has it, so their saves don't cross."""
-        return _locked(self._path.with_name("sending.lock"))
+    @contextmanager
+    def sending(self) -> Generator[bool, None, None]:
+        """Serialize progress writes. Closing the file releases the lock even when mpv kills the backend.
+
+        Yields:
+            bool: Whether this run can send updates.
+        """
+        # Keep the file so all waiters lock the same inode, including mpv's detached shutdown retry.
+        with self._path.with_name("progress.lock").open("a+b") as lock:
+            lock.seek(0)
+            deadline = time.monotonic() + LOCK_WAIT
+            while True:
+                try:
+                    if os.name == "nt":
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        yield False
+                        return
+                    time.sleep(0.05)
+                else:
+                    yield True
+                    return
 
     def _write(self, items: list[dict[str, Any]]) -> None:
         if items:

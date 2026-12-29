@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess  # ruff: ignore[suspicious-subprocess-import]
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -421,3 +423,22 @@ def test_a_failed_write_leaves_no_temporary_file(tmp_path, monkeypatch):
     cache.put(PATH, INFO)
     assert not cache.save()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_sending_lock_is_released_when_a_player_exits(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_module, "LOCK_WAIT", 0.1)
+    queue = tmp_path / "queue.json"
+    script = """
+import os
+import subprocess  # ruff: ignore[suspicious-subprocess-import]
+import sys
+import sys
+from pathlib import Path
+from anilist_updater.cache import Pending
+
+with Pending(Path(sys.argv[1])).sending() as held:
+    os._exit(0 if held else 1)
+"""
+    subprocess.run([sys.executable, "-c", script, str(queue)], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
+    with Pending(queue).sending() as held:
+        assert held
