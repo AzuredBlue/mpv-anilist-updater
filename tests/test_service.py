@@ -856,3 +856,26 @@ def test_save_uses_the_status_anilist_returns(tmp_path, monkeypatch):
     assert outcome.info.current_status == Status.COMPLETED
     assert outcome.info.current_progress == 12
     assert not service.pending.items()
+
+
+@pytest.mark.parametrize("chosen", [False, True])
+@pytest.mark.parametrize("odd", [{"status": "CURRENT"}, {"progress": 9}, {"status": "PAUSED", "progress": None}])
+def test_only_the_chosen_search_result_needs_valid_list_data(tmp_path, monkeypatch, chosen, odd):
+    client = AniListClient("token")
+    results = [
+        media(1, 12, title="Show", entry=odd if chosen else ENTRY),
+        media(2, 12, title="Unrelated", entry=ENTRY if chosen else odd),
+    ]
+    saves = []
+
+    def respond(_query, variables):
+        if "mediaId" in variables:
+            saves.append(variables["mediaId"])
+            return {"SaveMediaListEntry": {"status": "CURRENT", "progress": 5}}
+        return {"User0": {"media": results}, "Global0": {"media": results}}
+
+    monkeypatch.setattr(client, "_post", respond)
+    service = make(tmp_path, client, add_entry_if_missing=True)
+    service.update(PATH, None)
+    assert saves == ([] if chosen else [1])
+    assert service.pending.items() == ([(PATH, None)] if chosen else [])

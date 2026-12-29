@@ -108,18 +108,27 @@ def _valid_entry(entry: object) -> bool:
 
 
 def _checked_media(media: object) -> dict[str, Any]:
-    # Only an explicit null means the anime is missing from the list.
     if (
         not isinstance(media, dict)
         or type(media.get("id")) is not int
         or not isinstance(media.get("title"), dict)
         or "episodes" not in media
-        or "mediaListEntry" not in media
     ):
         raise AniListError("AniList sent incomplete media data.", retryable=True)
-    if media["mediaListEntry"] is not None and not _valid_entry(media["mediaListEntry"]):
-        raise AniListError("AniList sent incomplete list data.", retryable=True)
     return media
+
+
+def media_entry(media: dict[str, Any]) -> dict[str, Any] | None:
+    """Read the selected anime's list state. Only an explicit null means it is missing from the list.
+
+    Raises:
+        AniListError: If the list state is incomplete.
+    """
+    if "mediaListEntry" not in media or (
+        media["mediaListEntry"] is not None and not _valid_entry(media["mediaListEntry"])
+    ):
+        raise AniListError("AniList sent incomplete list data.", retryable=True)
+    return media["mediaListEntry"]
 
 
 def _media_page(page: object) -> list[dict[str, Any]]:

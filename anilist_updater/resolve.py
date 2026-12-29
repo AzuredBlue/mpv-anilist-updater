@@ -11,7 +11,7 @@ from itertools import islice, takewhile
 from operator import itemgetter
 from typing import Any
 
-from .api import AniListClient, media_cover, media_title
+from .api import AniListClient, media_cover, media_entry, media_title
 from .errors import SkipUpdate
 from .models import AnimeInfo, FileInfo, Status
 from .release import ROMAN, TITLE_MARKS, fold_title
@@ -206,7 +206,9 @@ def _loses_marks(media: Media, by_id: _Graph, marks: str) -> bool:
 
 
 def _watching(media: Media) -> bool:
-    return (media.get("mediaListEntry") or {}).get("status") in {Status.CURRENT, Status.REPEATING}
+    entry = media.get("mediaListEntry")
+    status = entry.get("status") if isinstance(entry, dict) else None
+    return isinstance(status, str) and status in {Status.CURRENT, Status.REPEATING}
 
 
 def _first_season(
@@ -308,7 +310,7 @@ def locate_episode(series: list[Media] | None, absolute: int) -> tuple[Media, in
 
 
 def _to_info(media: Media, episode: int, file: FileInfo) -> AnimeInfo:
-    entry = media.get("mediaListEntry")
+    entry = media_entry(media)
     return AnimeInfo(
         anime_id=media["id"],
         anime_name=media_title(media),
@@ -847,8 +849,10 @@ def _same_title(media: Media, first: Media, title: str) -> bool:
 
 def _followed(media: Media, episode: int) -> int:
     """How surely the user is on this entry: 2 when watching it, 1 when it was paused just before the episode."""
-    entry = media.get("mediaListEntry") or {}
-    paused = entry.get("status") == Status.PAUSED and entry.get("progress", 0) + 1 == episode
+    entry = media.get("mediaListEntry")
+    paused = (
+        isinstance(entry, dict) and entry.get("status") == Status.PAUSED and entry.get("progress") == episode - 1
+    )
     return 2 if _watching(media) else int(paused)
 
 
@@ -1447,7 +1451,7 @@ def refresh(client: AniListClient, info: AnimeInfo, anime_id: int | None = None)
     """
     target = anime_id or info.anime_id
     media = client.media_by_id(target)
-    entry = media.get("mediaListEntry")
+    entry = media_entry(media)
 
     progress, status = (entry["progress"], Status(entry["status"])) if entry else (None, None)
 
