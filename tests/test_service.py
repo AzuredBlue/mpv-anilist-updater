@@ -735,3 +735,15 @@ def test_detecting_updating_and_correcting_with_the_requests_lua_sends(monkeypat
     info = send("correct", info=info, correction={"anime_id": 2, "episode": 7, "status": "PAUSED", "score": 8.5})
     assert (client.saves[1:], client.scores) == ([(2, "PAUSED", None)], [8.5])
     assert send("info", info=[])["episode"] == info["episode"] == 7
+
+
+def test_new_episode_count_rules_out_a_cached_episode(tmp_path):
+    client = RecordingClient(by_id={1: media(1, 12, entry=ENTRY)})
+    service = make(tmp_path, client)
+    service.cache.put(PATH, replace(episode(5), total_episodes=None))
+    path = PATH.replace("05", "13")
+    detected = service.info(path).info
+    assert detected.episode == 13
+    with pytest.raises(SkipUpdate, match="out of range"):
+        service.update(path, detected)
+    assert not client.saves

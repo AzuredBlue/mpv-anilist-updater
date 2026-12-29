@@ -34,6 +34,8 @@ def plan_update(info: AnimeInfo, options: Options) -> list[Save]:
         raise SkipUpdate("Anime not found. Check the title.")
     if not episode:
         raise SkipUpdate("AniList skips Episode 0.")
+    if info.total_episodes and episode > info.total_episodes:
+        raise SkipUpdate(f"Episode {episode} out of range (1-{info.total_episodes}).")
 
     is_last = episode == info.total_episodes
 
