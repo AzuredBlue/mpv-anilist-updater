@@ -38,6 +38,8 @@ local state = { active = false }
 local applying = false
 -- Search results by title. Outlives the overlay, so reopening it or retyping costs nothing.
 local memo = {}
+-- The last known scores by anime ID, to show at once while they are read again.
+local scores = {}
 -- What the last answer said about the user: { signed_out, score_format }
 local account = {}
 
@@ -329,7 +331,7 @@ local function select_result()
         local known = state.current_score
         edit = {
             listed = result.status,
-            scored = known and known.id == result.id and known.value or result.score,
+            scored = known and known.id == result.id and known.value or result.score or scores[result.id],
         }
         state.edits[result.id] = edit
     end
@@ -366,6 +368,7 @@ local function request(title)
         end
         if id and response.ok then
             state.current_score = { id = id, value = score and score.value or 0 }
+            scores[id] = score and state.current_score.value
             if state.edits[id] then
                 state.edits[id].scored = state.current_score.value
             end
@@ -537,6 +540,9 @@ local function submit()
     deps.backend.call("correct", { info = info, correction = correction }, function(response)
         applying = false
         memo = {} -- the list statuses in it may have changed
+        if response.ok and correction.score then
+            scores[correction.anime_id] = correction.score
+        end
         if response.ok and response.info and generation == deps.generation() then
             deps.set_info(response.info)
         end
@@ -594,6 +600,21 @@ local function adjust(step)
         edit.score = string.format("%g", math.max(0, math.min(format.max, value + step * format.step)))
     end
     render()
+end
+
+-- Up and Down walk the rows of results first, which the panel shows two abreast.
+local function move_row(step)
+    local _, shown = shelf()
+    if state.panel and shown and #state.results > 0 then
+        local row, last = math.ceil(state.selected / 2), math.ceil(#state.results / 2)
+        if step > 0 or row > 1 then
+            if row + step <= last then
+                adjust(2 * step)
+            end
+            return
+        end
+    end
+    move_focus(step)
 end
 
 local function click(target, step)
@@ -659,8 +680,8 @@ local function open()
     bind("KP_ENTER", submit)
     bind("TAB", function() move_focus(1) end)
     bind("Shift+TAB", function() move_focus(-1) end)
-    bind("DOWN", function() move_focus(1) end)
-    bind("UP", function() move_focus(-1) end)
+    bind("DOWN", function() move_row(1) end)
+    bind("UP", function() move_row(-1) end)
     bind("LEFT", function() adjust(-1) end, { repeatable = true })
     bind("RIGHT", function() adjust(1) end, { repeatable = true })
     bind("BS", backspace, { repeatable = true })
