@@ -11,7 +11,7 @@ function M.kit()
         local ok, kit = pcall(load, theme)
         if ok then ui = kit end
     end
-    if ui and ui.draw.round then return ui end
+    if ui and ui.draw and ui.draw.round then return ui end
 end
 
 local section = mp.get_script_name() .. "_correction"
@@ -22,7 +22,7 @@ function M.open(click, cancel)
     ui.clear()
     local draw, panel = ui.draw, { ui = ui }
     local view, hot, held, closing
-    local targets, rows = {}, {}
+    local targets, rows, tints = {}, {}, {}
     local height = ui.spring(0, 410, 38, 0.05)
     local base, base_theme
 
@@ -98,6 +98,12 @@ function M.open(click, cancel)
             }
             return hot == id, held and held.id == id
         end
+        local function tint(id, normal, hover_fill, over, down)
+            local spring = tints[id] or ui.spring(0, 500, 44)
+            tints[id] = spring
+            spring.t = down and 1 or over and 0.65 or 0
+            return ui.color.mix(normal, hover_fill, spring:step(dt))
+        end
         local function row(i, dx, dy, wide, chosen, active, down)
             local r = rows[i] or {}
             rows[i], r.chosen = r, chosen
@@ -119,10 +125,11 @@ function M.open(click, cancel)
             label(draw.fit(view.match.title or "?", 14*S, 600, 245*S), 117, 22, 14, C.ink, 4, 600)
             for i, f in ipairs(view.fields) do
                 local top = 6 + 35*i
-                local active, down
+                local active, down, button
                 if f.enabled then
                     for _, step in ipairs({ -1, 1 }) do
                         local over, pressed = target(i, step < 0 and 212 or 342, top, 32, 32, step)
+                        if over or pressed then button = step end
                         active, down = active or over, down or pressed
                     end
                     local over, pressed = target(i, 105, top, 269, 32)
@@ -132,12 +139,17 @@ function M.open(click, cancel)
                 local cy = top + 16
                 label(names[i], 117, cy, 14, C.ink)
                 if f.enabled then
+                    if button then
+                        box(button < 0 and 216 or 346, cy-12, 24, 24, 12, down and C.press or C.tone)
+                    end
                     label(i == 2 and "‹" or "−", 228, cy, 18, C.ink, 5)
                     label(i == 2 and "›" or "+", 358, cy, 18, C.ink, 5)
                 end
-                local size = f.enabled and #f.value > 13 and 10 or 13
+                local size = 13
                 local rest = f.rest or ""
-                local left = 293 - draw.width(f.value .. rest, size*S, 600) / (2*S)
+                local width = draw.width(f.value .. rest, size*S, 600) / S
+                if f.enabled and width > 96 then size, width = size * 96 / width, 96 end
+                local left = 293 - width / 2
                 label(f.value, left, cy, size, f.enabled and C.ink or C.dim, 4, 600)
                 label(rest, left + draw.width(f.value, size*S, 600)/S, cy, size, C.dim, 4, 600)
             end
@@ -156,20 +168,26 @@ function M.open(click, cancel)
         local accent = view.ready and view.changed
         local over, down
         if view.ready then over, down = target("save", 330, search, 44, 32) end
-        box(330, search, 44, 32, down and 10 or 14, accent and C.primary or over and C.hover or C.box)
+        local fill = tint("save", accent and C.primary or C.box, accent and C.ink or C.press, over, down)
+        box(330, search, 44, 32, 14, fill)
         emit(draw.icon("check", x+352*S, y+(search+16)*S, S, 0, accent and C.on_primary or C.dim, a))
         for i, line in ipairs(lines or {}) do label(line, 18, search+37+i*18, 13, C.dim) end
         for i, result in ipairs(view.results) do
             local dx, dy = 6 + (i-1)%2*185.5, search+35+math.floor((i-1)/2)*61
             local active, pressed = target(i+4, dx, dy, 182.5, 58)
             local chosen = i == view.selected
-            box(dx, dy, 182.5, 58, 14, pressed and C.press or active and C.hover or chosen and C.tone or C.box)
+            local tone = tint(i, chosen and C.tone or C.box, chosen and C.press or C.hover, active, pressed)
+            box(dx, dy, 182.5, 58, 14, tone)
             picture(result.cover, dx+6, dy+6, 32, 46, 8, C.surface)
             label(draw.fit(result.title or "?", 13*S, 600, 125*S), dx+48, dy+20, 13, C.ink, 4, 600)
             label(result.detail, dx+48, dy+38, 12, C.dim)
         end
         if not only and not closing then covers.draw(pictures, draw.round, not stable or ui.menu) end
-        if not only then hover(nil, mp.get_property_native("mouse-pos")) end
+        if not only then
+            local before = hot
+            hover(nil, mp.get_property_native("mouse-pos"))
+            if hot ~= before then ui.moving = true end
+        end
         return only
     end
 
@@ -186,6 +204,7 @@ function M.open(click, cancel)
     ui.panel(paint)
     ui.cleared = function()
         covers.draw({})
+        ui.cleared = nil
         if not closing then cancel() end
     end
     mp.set_key_bindings({

@@ -254,8 +254,8 @@ local function view()
     }
     if edit then
         v.match = edit.result
-        v.changed = not is_current(edit.result) or edit.status or changed_score(edit)
-            or edit.episode ~= tostring(state.info.episode or "")
+        v.changed = (edit.episode ~= "" or from_file()) and (not is_current(edit.result) or edit.status
+            or changed_score(edit) or edit.episode ~= tostring(state.info.episode or ""))
         for i = 1, 3 do
             local name = FIELDS[i]
             local value, rest, enabled = field_value(name)
