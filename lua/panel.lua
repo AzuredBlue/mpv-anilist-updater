@@ -123,18 +123,19 @@ function M.open(click, cancel)
             local over, down = target("close", 341, 6, 33, 32)
             button("close", "close", 357, 22, over, down)
         end
-        -- Pictures can neither fade nor be cut off, so each one comes when the plate has grown past it.
-        -- Not only at 1: the spring swings back below it once more, and the picture would blink.
+        -- Pictures cannot fade, so they are cut off where the growing plate ends.
         local wide_now, tall_now = 40 + 340 * p - 6, tall * math.min(p, 1) - 6
         local pictures = {}
         local function picture(url, dx, dy, wide, high, radius, fill)
             local inset = 0.5 / S
             box(dx+inset, dy+inset, wide-2*inset, high-2*inset, radius-inset, fill)
             if only or closing or not url then return end
+            local full = math.floor(high*S + 0.5)
+            local cut = math.min(full, math.floor((tall_now - dy)*S))
             pictures[#pictures + 1] = {
-                url = url, hidden = ui.menu or a < 0.9 or dx + wide > wide_now or dy + high > tall_now,
+                url = url, hidden = ui.menu or a == 0 or dx + wide > wide_now or cut < 2, cut = cut,
                 x = math.floor(x + dx*S + 0.5), y = math.floor(y + dy*S + 0.5),
-                w = math.floor(wide*S + 0.5), h = math.floor(high*S + 0.5), radius = radius * 180 / wide,
+                w = math.floor(wide*S + 0.5), h = full, radius = radius * 180 / wide,
             }
         end
         if view.match then

@@ -92,12 +92,13 @@ function M.draw(pictures, round)
         local old = slots[i]
         if cover then
             local width = cover.width or WIDTH
+            local high = picture.cut or picture.h -- cut off below
             if not old or old.path ~= cover.path or old.x ~= picture.x or old.y ~= picture.y
-                or old.w ~= picture.w or old.h ~= picture.h then
+                or old.w ~= picture.w or old.h ~= picture.h or old.cut ~= picture.cut then
                 mp.command_native({
                     name = "overlay-add", id = id, x = picture.x, y = picture.y, file = cover.path,
-                    offset = 0, fmt = "bgra", w = width, h = HEIGHT, stride = width * 4,
-                    dw = math.floor(picture.w * width / WIDTH + 0.5), dh = picture.h,
+                    offset = 0, fmt = "bgra", w = width, h = math.floor(HEIGHT * high / picture.h + 0.5), stride = width * 4,
+                    dw = math.floor(picture.w * width / WIDTH + 0.5), dh = high,
                 })
                 picture.path = cover.path
                 slots[i] = picture
