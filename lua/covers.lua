@@ -52,26 +52,59 @@ local function drop(url)
         mp.abort_async_command(cover.job)
     end
     os.remove(cover.path)
+    for _, variant in pairs(cover.rounded or {}) do os.remove(variant.path) end
 end
 
 function M.ready(url)
     return url and covers[url] and covers[url].ready
 end
 
--- Show these covers and no others, loading the missing ones. pictures: { url, x, y, w, h } in pixels.
-function M.draw(pictures)
+local function rounded(cover, radius, round)
+    cover.rounded = cover.rounded or {}
+    if cover.rounded[radius] then return cover.rounded[radius] end
+    local source = io.open(cover.path, "rb")
+    if not source then return end
+    local data = source:read(WIDTH * HEIGHT * 4)
+    source:close()
+    if not data or #data ~= WIDTH * HEIGHT * 4 then return end
+    local pixels, width = round(data, WIDTH, HEIGHT, radius)
+    local variant = { path = temp_path(), width = width }
+    local file = io.open(variant.path, "wb")
+    if not file then return end
+    local written = file:write(pixels)
+    if not file:close() or not written then
+        os.remove(variant.path)
+        return
+    end
+    cover.rounded[radius] = variant
+    return variant
+end
+
+local slots = {}
+
+-- Start decoding during the reveal, but keep bitmaps out of moving ASS layers.
+function M.draw(pictures, round, hidden)
     for i = 1, math.max(shown, #pictures) do
         local picture, id = pictures[i], FIRST_SLOT + i - 1
-        if picture and picture.url then
-            load(picture.url)
-        end
-        if picture and M.ready(picture.url) then
-            mp.command_native({
-                name = "overlay-add", id = id, x = picture.x, y = picture.y, file = covers[picture.url].path,
-                offset = 0, fmt = "bgra", w = WIDTH, h = HEIGHT, stride = WIDTH * 4, dw = picture.w, dh = picture.h,
-            })
-        else
+        if picture and picture.url then load(picture.url) end
+        local cover = not hidden and picture and M.ready(picture.url) and covers[picture.url]
+        if cover and round then cover = rounded(cover, picture.radius, round) end
+        local old = slots[i]
+        if cover then
+            local width = cover.width or WIDTH
+            if not old or old.path ~= cover.path or old.x ~= picture.x or old.y ~= picture.y
+                or old.w ~= picture.w or old.h ~= picture.h then
+                mp.command_native({
+                    name = "overlay-add", id = id, x = picture.x, y = picture.y, file = cover.path,
+                    offset = 0, fmt = "bgra", w = width, h = HEIGHT, stride = width * 4,
+                    dw = math.floor(picture.w * width / WIDTH + 0.5), dh = picture.h,
+                })
+                picture.path = cover.path
+                slots[i] = picture
+            end
+        elseif old then
             mp.command_native({ "overlay-remove", id })
+            slots[i] = nil
         end
     end
     shown = #pictures

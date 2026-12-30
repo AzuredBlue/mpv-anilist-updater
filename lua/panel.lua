@@ -1,3 +1,4 @@
+local covers = require("lua.covers")
 local M = {}
 local ui
 
@@ -103,8 +104,17 @@ function M.open(click, cancel)
             ui.row(emit, C, S, r, active, down, i == 0 or i == 4, i >= 3,
                 x + dx*S, y + dy*S, wide*S, a, "", dt)
         end
+        local pictures = {}
+        local function picture(url, dx, dy, wide, high, radius, fill)
+            box(dx, dy, wide, high, radius, fill)
+            if only or closing or not url then return end
+            pictures[#pictures + 1] = {
+                url = url, x = math.floor(x + dx*S + 0.5), y = math.floor(y + dy*S + 0.5),
+                w = math.floor(wide*S + 0.5), h = math.floor(high*S + 0.5), radius = radius * 180 / wide,
+            }
+        end
         if view.match then
-            box(6, 6, 96, 137, 14, C.box)
+            picture(view.match.cover, 6, 6, 96, 137, 14, C.box)
             row(0, 105, 6, 269)
             label(draw.fit(view.match.title or "?", 14*S, 600, 245*S), 117, 22, 14, C.ink, 4, 600)
             for i, f in ipairs(view.fields) do
@@ -154,10 +164,11 @@ function M.open(click, cancel)
             local active, pressed = target(i+4, dx, dy, 182.5, 58)
             local chosen = i == view.selected
             box(dx, dy, 182.5, 58, 14, pressed and C.press or active and C.hover or chosen and C.tone or C.box)
-            box(dx+6, dy+6, 32, 46, 8, C.surface)
+            picture(result.cover, dx+6, dy+6, 32, 46, 8, C.surface)
             label(draw.fit(result.title or "?", 13*S, 600, 125*S), dx+48, dy+20, 13, C.ink, 4, 600)
             label(result.detail, dx+48, dy+38, 12, C.dim)
         end
+        if not only and not closing then covers.draw(pictures, draw.round, not stable or ui.menu) end
         if not only then hover(nil, mp.get_property_native("mouse-pos")) end
         return only
     end
@@ -174,6 +185,7 @@ function M.open(click, cancel)
     end
     ui.panel(paint)
     ui.cleared = function()
+        covers.draw({})
         if not closing then cancel() end
     end
     mp.set_key_bindings({
