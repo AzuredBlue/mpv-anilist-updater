@@ -472,7 +472,7 @@ end
 local function submit()
     if state.generation ~= deps.generation() then
         close()
-        return mp.osd_message("File changed. Edits cancelled.", 3)
+        return deps.message("File changed. Edits cancelled.", 3)
     end
 
     local edit = state.edit
@@ -497,7 +497,7 @@ local function submit()
     }
     local info, generation = state.info, state.generation
     close()
-    mp.osd_message("Saving changes…", 2)
+    deps.message("Saving changes…", 2)
 
     applying = true
     deps.backend.call("correct", { info = info, correction = correction }, function(response)

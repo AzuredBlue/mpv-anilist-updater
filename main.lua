@@ -1,3 +1,4 @@
+local panel = require("lua.panel")
 local msg = require("mp.msg")
 local config = require("lua.config")
 local backend = require("lua.backend")
@@ -17,9 +18,15 @@ local state = {
 
 local progress_timer
 
+local function message(text, seconds)
+    if not panel.kit() or not mp.commandv("script-message-to", "expressive_osc", "message", text, "", seconds) then
+        mp.osd_message(text, seconds)
+    end
+end
+
 local function osd(text, seconds)
     if not silent then
-        mp.osd_message(text, seconds or 2)
+        message(text, seconds or 2)
     end
 end
 
@@ -30,7 +37,7 @@ local function notify(response, manual)
     if kind == "cancelled" then
         return
     elseif kind == "error" then
-        mp.osd_message(response.message, 5)
+        message(response.message, 5)
     elseif kind == "skip" then
         if manual then
             osd(response.message, 3)
@@ -79,7 +86,7 @@ end
 -- It isn't waited for here, as a detection is killed when the file changes and the update would go with it.
 local function update_anilist(manual)
     if not (state.info or mp.get_property("path")) then
-        return mp.osd_message("No file playing.", 3)
+        return message("No file playing.", 3)
     elseif state.skipped and not state.info then
         return notify(state.skipped, manual)
     elseif manual then
@@ -116,7 +123,7 @@ local function launch_anilist()
         elseif response.kind ~= "cancelled" then
             notify(response, true)
         else
-            mp.osd_message("Anime info unavailable.", 3)
+            message("Anime info unavailable.", 3)
         end
     end)
 end
@@ -126,7 +133,7 @@ local function open_folder()
     if not path then
         return msg.warn("No file playing.")
     elseif backend.is_stream() then
-        return mp.osd_message("Local files only.", 2)
+        return message("Local files only.", 2)
     end
     open(path:match("(.+)[/\\]") or mp.get_property("working-directory"), true)
 end
@@ -184,6 +191,7 @@ mp.add_key_binding("ctrl+b", "launch_anilist", launch_anilist)
 mp.add_key_binding("ctrl+d", "open_folder", open_folder)
 
 overlay.init({
+    message = message,
     backend = backend,
     notify = notify,
     ensure_info = ensure_info,
