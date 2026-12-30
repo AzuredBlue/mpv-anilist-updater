@@ -2,6 +2,7 @@
 
 local covers = require("lua.covers")
 
+local panel = require("lua.panel")
 local M = {}
 
 local STATUSES = { "CURRENT", "PAUSED", "DROPPED", "COMPLETED", "REPEATING", "PLANNING" }
@@ -225,6 +226,50 @@ local function render_match()
     end
 end
 
+local function shelf()
+    local waiting = searching()
+    local message = state.notice or state.error
+    if not message and waiting and not too_short() then
+        message = "Searching…"
+    elseif not message and not waiting and state.query ~= "" and #state.results == 0 then
+        message = "No anime found"
+    end
+    return message, not message and focused() == "search" and not waiting and (state.query ~= "" or #state.results >= 2)
+end
+
+local function changed_score(edit)
+    if edit.score then
+        local score = tonumber(edit.score) or 0
+        return score ~= edit.scored and score or nil
+    end
+end
+
+local function view()
+    local message, show = shelf()
+    local edit = state.edit
+    local v = {
+        query = state.query, focus = focused(), loading = state.loading, message = message,
+        selected = state.selected, fields = {}, results = {},
+        ready = not searching() and state.results[state.selected] ~= nil,
+    }
+    if edit then
+        v.match = edit.result
+        v.changed = not is_current(edit.result) or edit.status or changed_score(edit)
+            or edit.episode ~= tostring(state.info.episode or "")
+        for i = 1, 3 do
+            local name = FIELDS[i]
+            local value, rest, enabled = field_value(name)
+            v.fields[i] = { name = name, value = value, rest = rest, enabled = enabled }
+        end
+    end
+    if show then
+        for i, result in ipairs(state.results) do
+            v.results[i] = { title = result.title, cover = result.cover, detail = is_current(result) and "Current" or release(result) }
+        end
+    end
+    return v
+end
+
 local function render_search()
     local focus = focused() == "search"
     local y = state.edit and SEARCH_Y or TOP + 38
@@ -235,16 +280,10 @@ local function render_search()
         text(LEFT, y, 18, escape(state.query) .. caret)
     end
 
-    local waiting = searching()
-    local message = state.notice or state.error
-    if not message and waiting and not too_short() then
-        message = "Searching…"
-    elseif not message and not waiting and state.query ~= "" and #state.results == 0 then
-        message = "No anime found"
-    end
+    local message, show = shelf()
     if message then
         return text(LEFT, y + 26, 18, escape(message))
-    elseif not focus or waiting or (state.query == "" and #state.results < 2) then
+    elseif not show then
         return
     end
 
@@ -261,6 +300,7 @@ local function render()
         return
     end
 
+    if state.panel then return state.panel.update(view()) end
     local scale = math.min(width / 1280, height / 720)
     canvas = { scale = scale, shapes = {}, shadows = {}, texts = {}, pictures = {} }
     render_match()
@@ -462,7 +502,7 @@ local function close()
     state.active = false
     state.timer:kill()
     covers.close()
-    osd:remove()
+    if state.panel then state.panel.close() else osd:remove() end
     for name in pairs(bindings) do
         mp.remove_key_binding(name)
     end
@@ -483,17 +523,11 @@ local function submit()
         return render()
     end
 
-    local score
-    if edit.score then
-        score = tonumber(edit.score) or 0
-        score = score ~= edit.scored and score or nil
-    end
-
     local correction = {
         anime_id = edit.result.id,
         episode = tonumber(edit.episode),
         status = edit.status,
-        score = score,
+        score = changed_score(edit),
     }
     local info, generation = state.info, state.generation
     close()
@@ -562,10 +596,27 @@ local function adjust(step)
     render()
 end
 
+local function click(target, step)
+    if not state.active then return end
+    state.notice = nil
+    if target == "save" then return submit() end
+    if target > #FIELDS then
+        state.selected = target - #FIELDS
+        select_result()
+        return render()
+    end
+    if step then
+        state.focus = target
+        return adjust(step)
+    end
+    if state.edit then move_focus(target - state.focus) end
+end
+
 local function bind(key, handler, flags)
     local name = "correct_overlay_" .. key
     bindings[name] = true
     mp.add_forced_key_binding(key, name, function(event)
+        if state.panel and state.panel.ui.menu then return end
         state.notice = nil
         handler(event)
     end, flags)
@@ -622,7 +673,8 @@ local function open()
         end
     end, { repeatable = true, complex = true })
 
-    mp.osd_message("", 0) -- one still showing would be in the way
+    state.panel = panel.open(click, close)
+    if not state.panel then mp.osd_message("", 0) end
     render()
     local opened = state
     deps.ensure_info(function(info)
