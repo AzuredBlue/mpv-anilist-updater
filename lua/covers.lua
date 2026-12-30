@@ -83,11 +83,11 @@ end
 local slots = {}
 
 -- Start decoding during the reveal, but keep bitmaps out of moving ASS layers.
-function M.draw(pictures, round, hidden)
+function M.draw(pictures, round)
     for i = 1, math.max(shown, #pictures) do
         local picture, id = pictures[i], FIRST_SLOT + i - 1
         if picture and picture.url then load(picture.url) end
-        local cover = not hidden and picture and M.ready(picture.url) and covers[picture.url]
+        local cover = picture and not picture.hidden and M.ready(picture.url) and covers[picture.url]
         if cover and round then cover = rounded(cover, picture.radius, round) end
         local old = slots[i]
         if cover then

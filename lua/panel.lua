@@ -58,12 +58,13 @@ function M.open(click, cancel)
         if t and type(t.action) == "number" and t.action <= 3 then click(t.action, step) end
     end
 
+    local last_p, last_top
     local function paint(put, theme, w, h, dt, p, _, above)
         local S, C = math.min(theme.scale, w / 408, h / 510), theme.colors
         local x, y = theme.left * S, theme.top * S
         local search = view.match and 146 or 41
         local lines = view.message and draw.wrap(view.message, 13 * S, 500, 344 * S, 4)
-        height.t = search + 38 + (lines and (14 + 18 * #lines) or 61 * math.ceil(#view.results / 2))
+        height.t = search + 38 + (lines and (14 + 18 * #lines) or 61 * math.ceil(view.count / 2))
         if height.x == 0 then height:set(height.t) end
         local tall = height:step(dt)
         local right, bottom = x + 380 * S, y + tall * S
@@ -110,12 +111,22 @@ function M.open(click, cancel)
             ui.row(emit, C, S, r, active, down, i == 0 or i == 4, i >= 3,
                 x + dx*S, y + dy*S, wide*S, a, "", dt)
         end
+        -- A spring crosses its target at speed before it settles.
+        local span = math.max(380, tall)
+        local function still(value, goal, previous, scale)
+            return value == goal or (previous and math.abs(value - goal)*scale < 0.5
+                and math.abs(value - previous)*scale <= 8*dt)
+        end
+        local visible = not ui.menu and still(p, 1, last_p, span*S) and still(theme.top, theme.rest, last_top, S)
+        last_p, last_top = p, theme.top
         local pictures = {}
         local function picture(url, dx, dy, wide, high, radius, fill)
-            box(dx, dy, wide, high, radius, fill)
+            local inset = 0.5 / S
+            box(dx+inset, dy+inset, wide-2*inset, high-2*inset, radius-inset, fill)
             if only or closing or not url then return end
             pictures[#pictures + 1] = {
-                url = url, x = math.floor(x + dx*S + 0.5), y = math.floor(y + dy*S + 0.5),
+                url = url, hidden = not visible or dy + high > tall - 6,
+                x = math.floor(x + dx*S + 0.5), y = math.floor((theme.rest + dy)*S + 0.5),
                 w = math.floor(wide*S + 0.5), h = math.floor(high*S + 0.5), radius = radius * 180 / wide,
             }
         end
@@ -159,7 +170,8 @@ function M.open(click, cancel)
         end
         local focus = view.focus == "search"
         row(4, 6, search, 321, focus, target(4, 6, search, 321, 32))
-        local query, length = draw.fit(view.query, 14*S, 600, 292*S)
+        if view.searching then label("Searching…", 315, search+16, 12, C.dim, 6) end
+        local query, length = draw.fit(view.query, 14*S, 600, (view.searching and 208 or 292)*S)
         if query == "" then label("Type to search", 18, search+16, 14, C.dim)
         else
             label(query, 18, search+16, 14, C.ink, 4, 600)
@@ -172,17 +184,22 @@ function M.open(click, cancel)
         box(330, search, 44, 32, 14, fill)
         emit(draw.icon("check", x+352*S, y+(search+16)*S, S, 0, accent and C.on_primary or C.dim, a))
         for i, line in ipairs(lines or {}) do label(line, 18, search+37+i*18, 13, C.dim) end
-        for i, result in ipairs(view.results) do
+        for i = 1, view.count do
+            local result = view.results[i]
             local dx, dy = 6 + (i-1)%2*185.5, search+35+math.floor((i-1)/2)*61
-            local active, pressed = target(i+4, dx, dy, 182.5, 58)
-            local chosen = i == view.selected
-            local tone = tint(i, chosen and C.tone or C.box, chosen and C.press or C.hover, active, pressed)
-            box(dx, dy, 182.5, 58, 14, tone)
-            picture(result.cover, dx+6, dy+6, 32, 46, 8, C.surface)
-            label(draw.fit(result.title or "?", 13*S, 600, 125*S), dx+48, dy+20, 13, C.ink, 4, 600)
-            label(result.detail, dx+48, dy+38, 12, C.dim)
+            if not result then
+                box(dx, dy, 182.5, 58, 14, C.box)
+            else
+                local active, pressed = target(i+4, dx, dy, 182.5, 58)
+                local chosen = i == view.selected
+                local tone = tint(i, chosen and C.tone or C.box, chosen and C.press or C.hover, active, pressed)
+                box(dx, dy, 182.5, 58, 14, tone)
+                picture(result.cover, dx+6, dy+6, 32, 46, 8, C.surface)
+                label(draw.fit(result.title or "?", 13*S, 600, 125*S), dx+48, dy+20, 13, C.ink, 4, 600)
+                label(result.detail, dx+48, dy+38, 12, C.dim)
+            end
         end
-        if not only and not closing then covers.draw(pictures, draw.round, not stable or ui.menu) end
+        if not only and not closing then covers.draw(pictures, draw.round) end
         if not only then
             local before = hot
             hover(nil, mp.get_property_native("mouse-pos"))
@@ -192,6 +209,7 @@ function M.open(click, cancel)
     end
 
     function panel.update(next_view)
+        next_view.count = next_view.waiting and view and view.count or #next_view.results
         view, base = next_view, nil
         ui.redraw()
     end

@@ -229,12 +229,10 @@ end
 local function shelf()
     local waiting = searching()
     local message = state.notice or state.error
-    if not message and waiting and not too_short() then
-        message = "Searching…"
-    elseif not message and not waiting and state.query ~= "" and #state.results == 0 then
+    if not message and not waiting and state.query ~= "" and #state.results == 0 then
         message = "No anime found"
     end
-    return message, not message and focused() == "search" and not waiting and (state.query ~= "" or #state.results >= 2)
+    return message, not message and focused() == "search" and not waiting and (state.query ~= "" or #state.results >= 2), waiting
 end
 
 local function changed_score(edit)
@@ -245,12 +243,13 @@ local function changed_score(edit)
 end
 
 local function view()
-    local message, show = shelf()
+    local message, show, waiting = shelf()
     local edit = state.edit
     local v = {
         query = state.query, focus = focused(), loading = state.loading, message = message,
         selected = state.selected, fields = {}, results = {},
-        ready = not searching() and state.results[state.selected] ~= nil,
+        waiting = waiting and not message, searching = waiting and not message and not too_short(),
+        ready = not waiting and state.results[state.selected] ~= nil,
     }
     if edit then
         v.match = edit.result
@@ -280,7 +279,8 @@ local function render_search()
         text(LEFT, y, 18, escape(state.query) .. caret)
     end
 
-    local message, show = shelf()
+    local message, show, waiting = shelf()
+    if not message and waiting and not too_short() then message = "Searching…" end
     if message then
         return text(LEFT, y + 26, 18, escape(message))
     elseif not show then
