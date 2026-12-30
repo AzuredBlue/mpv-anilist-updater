@@ -124,6 +124,7 @@ function M.open(click, cancel)
             button("close", "close", 357, 22, over, down)
         end
         -- Pictures can neither fade nor be cut off, so each one comes when the plate has grown past it.
+        -- Not only at 1: the spring swings back below it once more, and the picture would blink.
         local wide_now, tall_now = 40 + 340 * p - 6, tall * math.min(p, 1) - 6
         local pictures = {}
         local function picture(url, dx, dy, wide, high, radius, fill)
@@ -131,7 +132,7 @@ function M.open(click, cancel)
             box(dx+inset, dy+inset, wide-2*inset, high-2*inset, radius-inset, fill)
             if only or closing or not url then return end
             pictures[#pictures + 1] = {
-                url = url, hidden = ui.menu or a < 1 or dx + wide > wide_now or dy + high > tall_now,
+                url = url, hidden = ui.menu or a < 0.9 or dx + wide > wide_now or dy + high > tall_now,
                 x = math.floor(x + dx*S + 0.5), y = math.floor(y + dy*S + 0.5),
                 w = math.floor(wide*S + 0.5), h = math.floor(high*S + 0.5), radius = radius * 180 / wide,
             }
