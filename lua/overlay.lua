@@ -600,6 +600,7 @@ local function click(target, step)
     if not state.active then return end
     state.notice = nil
     if target == "save" then return submit() end
+    if target == "close" then return close() end
     if target > #FIELDS then
         state.selected = target - #FIELDS
         select_result()

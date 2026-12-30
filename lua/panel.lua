@@ -22,7 +22,7 @@ function M.open(click, cancel)
     ui.clear()
     local draw, panel = ui.draw, { ui = ui }
     local view, hot, held, closing
-    local targets, rows, tints = {}, {}, {}
+    local targets, rows, tints, buttons = {}, {}, {}, {}
     local height = ui.spring(0, 410, 38, 0.05)
     local base, base_theme
 
@@ -58,13 +58,13 @@ function M.open(click, cancel)
         if t and type(t.action) == "number" and t.action <= 3 then click(t.action, step) end
     end
 
-    local last_p, last_top
     local function paint(put, theme, w, h, dt, p, _, above)
+        if not view then return end -- the window is gone
         local S, C = math.min(theme.scale, w / 408, h / 510), theme.colors
-        local x, y = theme.left * S, theme.top * S
-        local search = view.match and 146 or 41
+        local x, y = theme.left * theme.scale, theme.top * theme.scale
+        local search = view.match and 149 or 44
         local lines = view.message and draw.wrap(view.message, 13 * S, 500, 344 * S, 4)
-        height.t = search + 38 + (lines and (14 + 18 * #lines) or 61 * math.ceil(view.count / 2))
+        height.t = search + 38 + (lines and (20 + 18 * #lines) or view.count > 0 and 3 + 61 * math.ceil(view.count / 2) or 0)
         if height.x == 0 then height:set(height.t) end
         local tall = height:step(dt)
         local right, bottom = x + 380 * S, y + tall * S
@@ -87,8 +87,8 @@ function M.open(click, cancel)
         local function box(dx, dy, width, high, radius, fill)
             emit(draw.shape(draw.rect(x + dx*S, y + dy*S, width*S, high*S, radius*S), fill, a))
         end
-        local function label(text, dx, dy, size, ink, align, weight)
-            emit(draw.text(text, x + dx*S, y + dy*S, size*S, ink, a, { an = align or 4, weight = weight }))
+        local function label(text, dx, dy, size, ink, align, weight, extra)
+            emit(draw.text(text, x + dx*S, y + dy*S, size*S, ink, a, { an = align or 4, weight = weight, extra = extra }))
         end
         targets = {}
         local function target(action, dx, dy, width, high, step)
@@ -102,7 +102,7 @@ function M.open(click, cancel)
         local function tint(id, normal, hover_fill, over, down)
             local spring = tints[id] or ui.spring(0, 500, 44)
             tints[id] = spring
-            spring.t = down and 1 or over and 0.65 or 0
+            spring.t = down and 1.2 or over and 1 or 0
             return ui.color.mix(normal, hover_fill, spring:step(dt))
         end
         local function row(i, dx, dy, wide, chosen, active, down)
@@ -111,36 +111,44 @@ function M.open(click, cancel)
             ui.row(emit, C, S, r, active, down, i == 0 or i == 4, i >= 3,
                 x + dx*S, y + dy*S, wide*S, a, "", dt)
         end
-        -- A spring crosses its target at speed before it settles.
-        local span = math.max(380, tall)
-        local function still(value, goal, previous, scale)
-            return value == goal or (previous and math.abs(value - goal)*scale < 0.5
-                and math.abs(value - previous)*scale <= 8*dt)
+        local function button(id, icon, dx, cy, over, down)
+            local scale = buttons[id] or ui.spring(1, 312, 28)
+            buttons[id] = scale
+            scale.t = down and 0.9 or over and 1.12 or 1
+            local z = scale:step(dt)
+            if over or down then box(dx - 11*z, cy - 11*z, 22*z, 22*z, 11*z, down and C.primary or C.tone) end
+            emit(draw.icon(icon, x + dx*S, y + cy*S, 0.86*S*z, 0, down and C.on_primary or id == "close" and C.dim or C.ink, a))
         end
-        local visible = not ui.menu and still(p, 1, last_p, span*S) and still(theme.top, theme.rest, last_top, S)
-        last_p, last_top = p, theme.top
+        local function close_button()
+            local over, down = target("close", 341, 6, 33, 32)
+            button("close", "close", 357, 22, over, down)
+        end
+        -- Pictures can neither fade nor be cut off, so each one comes when the plate has grown past it.
+        local wide_now, tall_now = 40 + 340 * p - 6, tall * math.min(p, 1) - 6
         local pictures = {}
         local function picture(url, dx, dy, wide, high, radius, fill)
             local inset = 0.5 / S
             box(dx+inset, dy+inset, wide-2*inset, high-2*inset, radius-inset, fill)
             if only or closing or not url then return end
             pictures[#pictures + 1] = {
-                url = url, hidden = not visible or dy + high > tall - 6,
-                x = math.floor(x + dx*S + 0.5), y = math.floor((theme.rest + dy)*S + 0.5),
+                url = url, hidden = ui.menu or a < 1 or dx + wide > wide_now or dy + high > tall_now,
+                x = math.floor(x + dx*S + 0.5), y = math.floor(y + dy*S + 0.5),
                 w = math.floor(wide*S + 0.5), h = math.floor(high*S + 0.5), radius = radius * 180 / wide,
             }
         end
         if view.match then
             picture(view.match.cover, 6, 6, 96, 137, 14, C.box)
             row(0, 105, 6, 269)
-            label(draw.fit(view.match.title or "?", 14*S, 600, 245*S), 117, 22, 14, C.ink, 4, 600)
+            label(draw.fit(view.match.title or "?", 14*S, 600, 218*S), 117, 22, 14, C.ink, 4, 600)
+            close_button()
             for i, f in ipairs(view.fields) do
                 local top = 6 + 35*i
-                local active, down, button
+                local active, down, step_over, step_down
                 if f.enabled then
                     for _, step in ipairs({ -1, 1 }) do
-                        local over, pressed = target(i, step < 0 and 212 or 342, top, 32, 32, step)
-                        if over or pressed then button = step end
+                        local over, pressed = target(i, step < 0 and 212 or 341, top, 33, 32, step)
+                        if over then step_over = step end
+                        if pressed then step_down = step end
                         active, down = active or over, down or pressed
                     end
                     local over, pressed = target(i, 105, top, 269, 32)
@@ -148,45 +156,50 @@ function M.open(click, cancel)
                 end
                 row(i, 105, top, 269, view.focus == f.name, active, down)
                 local cy = top + 16
-                label(names[i], 117, cy, 14, C.ink)
+                label(names[i], 117, cy, 13, C.ink)
                 if f.enabled then
-                    if button then
-                        box(button < 0 and 216 or 346, cy-12, 24, 24, 12, down and C.press or C.tone)
-                    end
-                    label(i == 2 and "‹" or "−", 228, cy, 18, C.ink, 5)
-                    label(i == 2 and "›" or "+", 358, cy, 18, C.ink, 5)
+                    button(i .. "-", i == 2 and "left" or "minus", 228, cy, step_over == -1, step_down == -1)
+                    button(i .. "+", i == 2 and "right" or "plus", 357, cy, step_over == 1, step_down == 1)
                 end
                 local size = 13
                 local rest = f.rest or ""
+                -- what both lack is said once
+                if i == 3 and not f.enabled and f.value == view.fields[2].value then f.value = "–" end
                 local width = draw.width(f.value .. rest, size*S, 600) / S
                 if f.enabled and width > 96 then size, width = size * 96 / width, 96 end
-                local left = 293 - width / 2
-                label(f.value, left, cy, size, f.enabled and C.ink or C.dim, 4, 600)
-                label(rest, left + draw.width(f.value, size*S, 600)/S, cy, size, C.dim, 4, 600)
+                local joint = 293 - width / 2 + draw.width(f.value, size*S, 600)/S
+                label(f.value, joint, cy, size, f.enabled and C.ink or C.dim, 6, 600)
+                label(rest, joint, cy, size, active and C.ink or C.dim, 4, 600)
             end
         else
             box(6, 6, 368, 32, 14, C.box)
-            label(view.loading and "Detecting…" or "No match for this file", 18, 22, 14, C.ink)
+            label(view.loading and "Detecting…" or "No match for this file", 18, 22, 13, C.ink)
+            close_button()
         end
         local focus = view.focus == "search"
         row(4, 6, search, 321, focus, target(4, 6, search, 321, 32))
         if view.searching then label("Searching…", 315, search+16, 12, C.dim, 6) end
-        local query, length = draw.fit(view.query, 14*S, 600, (view.searching and 208 or 292)*S)
-        if query == "" then label("Type to search", 18, search+16, 14, C.dim)
+        emit(draw.icon("search", x + 24*S, y + (search+16)*S, 0.83*S, 0, C.dim, a))
+        local room, caret = view.searching and 200 or 270, 40
+        if view.query == "" then label("Type to search anime", 44, search+16, 13, C.dim)
         else
-            label(query, 18, search+16, 14, C.ink, 4, 600)
-            if focus then box(20 + length/S, search+8, 2, 16, 1, C.primary) end
+            local length = draw.width(view.query, 13*S) / S
+            caret = 40 + math.min(length, room) + 1
+            -- of a long one the end stays in sight, where the typing is
+            label(view.query, length > room and 40 + room or 40, search+16, 13, C.ink, length > room and 6 or 4, nil,
+                length > room and ("\\clip(%d,0,%d,%d)"):format(x + 40*S, x + (40+room)*S, h) or nil)
         end
+        if focus then box(caret, search+8, 1.5, 16, 0, C.ink) end
         local accent = view.ready and view.changed
         local over, down
         if view.ready then over, down = target("save", 330, search, 44, 32) end
         local fill = tint("save", accent and C.primary or C.box, accent and C.ink or C.press, over, down)
         box(330, search, 44, 32, 14, fill)
         emit(draw.icon("check", x+352*S, y+(search+16)*S, S, 0, accent and C.on_primary or C.dim, a))
-        for i, line in ipairs(lines or {}) do label(line, 18, search+37+i*18, 13, C.dim) end
+        for i, line in ipairs(lines or {}) do label(line, 18, search+36+i*18, 13, C.dim) end
         for i = 1, view.count do
             local result = view.results[i]
-            local dx, dy = 6 + (i-1)%2*185.5, search+35+math.floor((i-1)/2)*61
+            local dx, dy = 6 + (i-1)%2*185.5, search+38+math.floor((i-1)/2)*61
             if not result then
                 box(dx, dy, 182.5, 58, 14, C.box)
             else
@@ -196,7 +209,7 @@ function M.open(click, cancel)
                 box(dx, dy, 182.5, 58, 14, tone)
                 picture(result.cover, dx+6, dy+6, 32, 46, 8, C.surface)
                 label(draw.fit(result.title or "?", 13*S, 600, 125*S), dx+48, dy+20, 13, C.ink, 4, 600)
-                label(result.detail, dx+48, dy+38, 12, C.dim)
+                label(result.detail, dx+48, dy+38, 12, (active or pressed) and C.ink or C.dim)
             end
         end
         if not only and not closing then covers.draw(pictures, draw.round) end
@@ -216,13 +229,13 @@ function M.open(click, cancel)
     function panel.close()
         closing = true
         mp.unobserve_property(hover)
-        mp.disable_key_bindings(section)
         ui.close()
     end
     ui.panel(paint)
     ui.cleared = function()
         covers.draw({})
         ui.cleared = nil
+        mp.disable_key_bindings(section) -- only now, or a double click on the way out reaches mpv
         if not closing then cancel() end
     end
     mp.set_key_bindings({
