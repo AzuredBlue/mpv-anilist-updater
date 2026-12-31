@@ -2,6 +2,8 @@
 
 A script for MPV that automatically updates your AniList based on the file you just watched.
 
+![mpv-anilist-updater detects Ranma ½ and shows progress advancing to episode 2 of 12 with expressive-osc](https://raw.githubusercontent.com/AzuredBlue/mpv-anilist-updater/media/demo.webp)
+
 > [!IMPORTANT]
 > By default, the anime must be set to "watching", "planning", "paused" or "rewatching" to update progress. This is done in order to prevent updating the wrong show.<br>
 > **Recommendation:** Check out the configuration options in your `anilistUpdater.conf` file to customize the script to your needs. See the [Configuration](#configuration-anilistupdaterconf) section for details.<br>
@@ -45,7 +47,15 @@ On Linux, the config location is the first of these that exists (set `MPV_CONFIG
 
 ### Manual
 
-Git clone this repository into your mpv scripts folder, or download it and extract the contents there. If you use git clone, you can update by using `git pull` in the repository folder. To develop, clone the repository this way rather than using the install command; if the command was run on a clone, `git sparse-checkout disable` restores every file.
+From your mpv `scripts` folder, clone the script without downloading the demo:
+
+```sh
+git clone --single-branch https://github.com/AzuredBlue/mpv-anilist-updater.git
+```
+
+Run `git pull` inside the repository to update it. You can also download the repository and extract it into your mpv `scripts` folder.
+
+For development, use a clone. If you ran the installer on an existing clone, run `git sparse-checkout disable` to restore the development files.
 
 You **WILL** need an AniList access token for it to work (the commands above ask for it, so this is only needed for a manual install or if you skipped it):
 
